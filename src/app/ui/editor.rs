@@ -3676,6 +3676,7 @@ impl crate::app::WavesPreviewer {
         let mini_meter_spectrum_interval_secs =
             self.perf.mini_meter_spectrum_interval().as_secs_f64();
         let video_time_display = self.video_time_display;
+        let video_strip_on = self.video_strip_enabled();
         // Object audio's samples are read-only (`media_kind`). The list's
         // metadata can arrive after the tab opened, so this is checked here
         // as well as on open -- a lookup, not a read.
@@ -4584,9 +4585,26 @@ impl crate::app::WavesPreviewer {
                     // so neither moves when the window only gets wider. Lanes
                     // that do not fit the waveform scroll (`LaneGeometry`).
                     let column_rect = ui.max_rect();
+                    // The filmstrip sits between the waveform and the
+                    // navigator, so it is taken from the same reservation.
+                    let show_video_strip = video_strip_on
+                        && tab.video_source.is_some()
+                        && tab.video_panel.as_ref().is_some_and(|panel| {
+                            !matches!(
+                                panel.status,
+                                crate::app::types::VideoPanelStatus::Unsupported(_)
+                                    | crate::app::types::VideoPanelStatus::Failed(_)
+                            )
+                        });
+                    let strip_reserved_h = if show_video_strip {
+                        crate::app::video_strip_ops::VIDEO_STRIP_H + ui.spacing().item_spacing.y
+                    } else {
+                        0.0
+                    };
                     let nav_reserved_h = ui.text_style_height(&TextStyle::Small)
                         + ui.spacing().item_spacing.y * 3.0
-                        + lanes_layout::TIME_NAV_H;
+                        + lanes_layout::TIME_NAV_H
+                        + strip_reserved_h;
                     let meter_pref_h: f32 = ctx.data_mut(|d| {
                         *d.get_temp_mut_or(
                             mini_meter_height_id,
@@ -9331,6 +9349,45 @@ impl crate::app::WavesPreviewer {
                 } else {
                     tab.waveform_minmax.as_slice()
                 };
+                if show_video_strip {
+                    let strip_rect = ui
+                        .horizontal(|ui| {
+                            ui.add_space(gutter_w);
+                            ui.allocate_exact_size(
+                                egui::vec2(wave_w, crate::app::video_strip_ops::VIDEO_STRIP_H),
+                                Sense::hover(),
+                            )
+                            .0
+                        })
+                        .inner;
+                    if let (Some(source), Some(panel)) =
+                        (tab.video_source.as_deref(), tab.video_panel.as_ref())
+                    {
+                        let display_sr = f64::from(sr_ctx.max(1.0));
+                        let frame_secs = Self::video_frame_rate_for_tab(tab)
+                            .map(|rate| rate.frame_secs())
+                            .unwrap_or(1.0 / 30.0);
+                        let view = crate::app::video_strip_ops::StripView {
+                            path: source,
+                            start_secs: tab.view_offset as f64 / display_sr + tab.video_offset_secs,
+                            secs_per_pt: f64::from(spp) / display_sr,
+                            aspect: panel.info.aspect(),
+                            frame_secs,
+                            duration_secs: panel.info.duration_secs,
+                        };
+                        if let Some(secs) = self.video_strip.draw(
+                            ui,
+                            strip_rect,
+                            &view,
+                            ("editor_video_strip", tab.tab_id),
+                        ) {
+                            let display = ((secs - tab.video_offset_secs) * display_sr)
+                                .max(0.0) as usize;
+                            let display = display.min(display_samples_len.saturating_sub(1));
+                            request_seek = Some(map_display_to_audio(tab, display));
+                        }
+                    }
+                }
                 if let Some(next_view) = Self::draw_editor_time_navigator(
                     ui,
                     overview,

@@ -3577,6 +3577,16 @@ impl super::WavesPreviewer {
         Some(self.tabs.get(idx)?.video_panel.as_ref()?.frame_times.as_ref()?.len())
     }
 
+    /// Turn the editor filmstrip on or off without touching the prefs file.
+    pub fn test_set_video_strip(&mut self, on: bool) {
+        self.video_strip_pref = Some(on);
+    }
+
+    /// Filmstrip tiles uploaded for `path` that hold a picture.
+    pub fn test_video_strip_pictures(&self, path: &std::path::Path) -> usize {
+        self.video_strip.cached_pictures(path)
+    }
+
     pub fn test_video_time_display(&self) -> crate::video::VideoTimeDisplay {
         self.video_time_display
     }

@@ -3386,6 +3386,9 @@ pub struct EditorTab {
     /// began, so the picture shown is the one the sound came from. Set
     /// with the decode worker (`video_ops::ensure_video_workers`).
     pub video_offset_secs: f64,
+    /// The file the picture comes from: the tab's own path for a video, the
+    /// video a virtual audio copy was cut from otherwise. `None` without one.
+    pub video_source: Option<std::path::PathBuf>,
     pub world_f0_draft: Option<WorldF0Draft>, // WORLD F0 edit draft (transient)
     pub world_ap_draft: Option<WorldApDraft>, // WORLD aperiodicity draft (transient)
     pub world_f0_focus: bool,                 // WORLD view: zoom the freq axis onto the F0 range
@@ -3720,6 +3723,7 @@ impl EditorTab {
             spatial: Default::default(),
             video_panel: None,
             video_offset_secs: 0.0,
+            video_source: None,
             world_f0_draft: None,
             world_ap_draft: None,
             world_f0_focus: false,

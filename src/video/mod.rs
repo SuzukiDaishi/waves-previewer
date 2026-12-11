@@ -86,6 +86,14 @@ pub trait VideoDecoder: Send {
     fn frame_times(&self) -> Option<std::sync::Arc<[f64]>> {
         None
     }
+
+    /// When the picture a decode of `secs` would have to start from is
+    /// shown: the keyframe at or before it. A filmstrip that settles for that
+    /// picture decodes one frame per tile instead of a run. `None` when the
+    /// backend cannot say (Media Foundation seeks by itself).
+    fn keyframe_at_or_before(&self, _secs: f64) -> Option<f64> {
+        None
+    }
 }
 
 /// Why a file has no video preview.

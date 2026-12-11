@@ -2022,7 +2022,19 @@ impl WavesPreviewer {
         );
         let selected = self.multi_edit.ui.selected_clips.contains(&clip.id);
         let primary = selected && self.multi_edit.ui.selected_clip.as_deref() == Some(clip.id.as_str());
-        let poster = (kind == TrackKind::Video)
+        // A video clip carries its pictures along its length (dimmed, under
+        // its waveform); the list's poster frame stands in where the strip
+        // is off or its source cannot be decoded.
+        let strip_video = (kind == TrackKind::Video
+            && self.video_strip_enabled()
+            && crate::media_kind::is_video_path(&clip.source.path)
+            && !self.video_strip.has_failed(&clip.source.path))
+        .then(|| {
+            self.item_for_path(&clip.source.path)
+                .and_then(|item| item.meta.as_ref())
+                .and_then(|meta| meta.video.clone())
+        });
+        let poster = (kind == TrackKind::Video && strip_video.is_none())
             .then(|| {
                 self.item_for_path(&clip.source.path)
                     .and_then(|item| item.meta.as_ref())
@@ -2059,7 +2071,39 @@ impl WavesPreviewer {
                 painter.rect_filled(part, clip_corners(rect, xa, xb), fill.gamma_multiply(alpha));
             }
         }
-        // A video clip opens with its poster frame, when the list has one.
+        if let Some(video) = strip_video {
+            let strip = rect.shrink(2.0).intersect(lane);
+            if strip.width() >= 1.0 {
+                let secs_left = map.secs(strip.left());
+                let aspect = video
+                    .as_deref()
+                    .and_then(|v| v.size)
+                    .map(|(w, h)| w as f32 / h.max(1) as f32)
+                    .unwrap_or(16.0 / 9.0);
+                let view = crate::app::video_strip_ops::StripView {
+                    path: &clip.source.path,
+                    start_secs: clip.in_secs + (secs_left - clip.start_secs),
+                    secs_per_pt: map.secs(strip.left() + 1.0) - secs_left,
+                    aspect,
+                    frame_secs: video
+                        .as_deref()
+                        .and_then(|v| v.frame_rate)
+                        .map(|rate| rate.frame_secs())
+                        .unwrap_or(1.0 / 30.0),
+                    duration_secs: 0.0,
+                };
+                let alpha = if over(clip.start_secs) { 0.3 } else { 0.55 };
+                self.video_strip.paint(
+                    painter,
+                    strip,
+                    &view,
+                    ui.ctx().pixels_per_point(),
+                    Color32::WHITE.gamma_multiply(alpha),
+                );
+            }
+        }
+        // Otherwise a video clip opens with its poster frame, when the list
+        // has one.
         let mut wave_left = rect.left();
         if let Some(texture) = poster {
             let tex = texture.size_vec2().max(Vec2::splat(1.0));

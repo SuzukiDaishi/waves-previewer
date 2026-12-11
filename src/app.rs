@@ -69,6 +69,7 @@ mod list_ops;
 pub(crate) mod os_paste_key;
 mod list_poster_ops;
 mod video_audio_ops;
+mod video_strip_ops;
 mod list_preview_ops;
 mod list_seek_ops;
 mod list_state_ops;
@@ -929,6 +930,9 @@ pub struct WavesPreviewer {
     /// How the video panel, the viewer and the frame-step toasts say where a
     /// video is (prefs).
     video_time_display: crate::video::VideoTimeDisplay,
+    /// The editor filmstrip: `None` follows the machine tier (prefs).
+    video_strip_pref: Option<bool>,
+    video_strip: video_strip_ops::VideoStripService,
     suppress_list_enter: bool,
     list_has_focus: bool,
     /// Set on a frame the list moved its selection with an arrow key, read on

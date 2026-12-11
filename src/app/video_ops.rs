@@ -140,9 +140,10 @@ impl WavesPreviewer {
             return;
         }
 
-        self.spawn_video_worker(tab_id, video_path);
+        self.spawn_video_worker(tab_id, video_path.clone());
         if let Some(tab) = self.tabs.get_mut(tab_idx) {
             tab.video_offset_secs = offset_secs;
+            tab.video_source = Some(video_path);
             if tab.video_panel.is_none() {
                 tab.video_panel = Some(VideoPanelState::new(placeholder_stream_info()));
             }

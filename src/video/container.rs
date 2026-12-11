@@ -140,6 +140,12 @@ impl SampleIndex {
             .map(|pos| *pos as usize)
     }
 
+    /// When the keyframe a decode of `secs` starts from is shown.
+    pub fn keyframe_secs_at_or_before(&self, secs: f64) -> Option<f64> {
+        let position = self.position_at_or_before(secs)?;
+        self.pts_secs(self.sync_at_or_before(position))
+    }
+
     /// Every sample's presentation time in seconds, ascending.
     pub fn all_pts_secs(&self) -> std::sync::Arc<[f64]> {
         let scale = self.timescale.max(1) as f64;

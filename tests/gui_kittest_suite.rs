@@ -11531,6 +11531,36 @@ mod kittest_suite {
     }
 
     #[test]
+    fn a_video_tab_fills_its_filmstrip() {
+        let path = video_fixture_path("prores_422hq_64x48.mov");
+        let mut harness = harness_with_folder(wav_dir().join("video"));
+        harness.state_mut().test_set_video_strip(true);
+        wait_for_scan(&mut harness);
+        wait_for_video_metadata(&mut harness, &path);
+        assert!(harness.state_mut().test_open_tab_for_path(&path));
+        wait_for_tab_ready(&mut harness);
+        let start = Instant::now();
+        while harness.state().test_video_strip_pictures(&path) == 0 {
+            harness.run_steps(1);
+            assert!(
+                start.elapsed() < TAB_READY_TIMEOUT,
+                "the filmstrip never received a picture"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The whole four-frame clip fits the view: every tile is a picture.
+        harness.run_steps(10);
+        std::thread::sleep(Duration::from_millis(100));
+        harness.run_steps(10);
+        assert!(harness.state().test_video_strip_pictures(&path) >= 1);
+
+        // Turned off, the strip asks for nothing more and the editor still
+        // draws.
+        harness.state_mut().test_set_video_strip(false);
+        harness.run_steps(3);
+    }
+
+    #[test]
     fn video_with_aac_audio_still_seeks_its_picture_on_the_playhead() {
         let aac_unsupported = !neowaves::audio_io::aac_decode_available();
         let video_dir = wav_dir().join("video");

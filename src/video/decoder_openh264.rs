@@ -167,6 +167,10 @@ impl VideoDecoder for OpenH264Decoder {
         Some(self.container.index.all_pts_secs())
     }
 
+    fn keyframe_at_or_before(&self, secs: f64) -> Option<f64> {
+        self.container.index.keyframe_secs_at_or_before(secs)
+    }
+
     fn info(&self) -> &VideoStreamInfo {
         &self.container.info
     }

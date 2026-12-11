@@ -331,6 +331,8 @@ impl WavesPreviewer {
             list_click_audition: true,
             list_hide_decode_errors: true,
             video_time_display: crate::video::VideoTimeDisplay::default(),
+            video_strip_pref: None,
+            video_strip: Default::default(),
             suppress_list_enter: false,
             list_has_focus: false,
             list_arrow_focus_guard: false,

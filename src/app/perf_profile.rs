@@ -911,6 +911,23 @@ impl PerfProfile {
         }
     }
 
+    /// Whether the editor's filmstrip is on until the user says otherwise.
+    /// Each tile is a decode; on the Low tier that competes with playback.
+    pub fn video_strip_default_on(&self) -> bool {
+        !self.software_renderer() && self.tier != PerfTier::Low
+    }
+
+    /// How many filmstrip tiles stay uploaded. A tile is about 70 x 40 px
+    /// (11 KB) at 1x, four times that on a 2x display; a few hundred is
+    /// several screens of scrolling for a few megabytes.
+    pub fn video_strip_cache_tiles(&self) -> usize {
+        match self.tier {
+            PerfTier::Low => 96,
+            PerfTier::Normal => 256,
+            PerfTier::High => 512,
+        }
+    }
+
     /// The largest picture the detached video viewer asks the decoder for,
     /// as (long edge, short edge) in pixels. Every frame in the read-ahead
     /// ring is this size, so the cap is what bounds the ring's memory and the

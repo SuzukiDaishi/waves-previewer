@@ -486,6 +486,14 @@ impl WavesPreviewer {
                         .small()
                         .weak(),
                 );
+                let mut strip = self.video_strip_enabled();
+                if ui
+                    .checkbox(&mut strip, "Filmstrip under the waveform")
+                    .on_hover_text("Pictures along the editor's timeline; click one to move the playhead there")
+                    .changed()
+                {
+                    self.set_video_strip_enabled(strip);
+                }
                 ui.separator();
                 ui.label("Show time as");
                 let mut display = self.video_time_display;

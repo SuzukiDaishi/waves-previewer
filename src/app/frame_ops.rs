@@ -430,6 +430,10 @@ impl WavesPreviewer {
                 self.apply_video_frame_updates(ctx)
             }));
         }
+        deferrable!(trace_stage!("video filmstrip", {
+            self.tick_video_strips();
+            self.drain_video_strips(ctx)
+        }));
         trace_stage!("video play start", self.tick_pending_video_play_start(ctx));
         // At most one picture a frame, and the user is looking at its tooltip.
         trace_stage!("list hover poster", self.drain_list_hover_poster(ctx));
