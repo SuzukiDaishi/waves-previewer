@@ -1,6 +1,6 @@
 # フォーマット別対応マトリクス (FORMAT_SUPPORT)
 
-最終更新: 2026-09-11 (WAV 読み込みの受理範囲・RF64/BW64・26ch 上限を明記)
+最終更新: 2026-12-11 (動画: MTS/M2TS・ProRes・ポップアウト・Multi Edits・映像メタデータ列を反映)
 
 NeoWaves が扱う音声フォーマットごとの、デコード / エンコード / メタ情報
 (loop marker・marker・BPM・artwork 等) の対応状況と、
@@ -9,7 +9,8 @@ NeoWaves が扱う音声フォーマットごとの、デコード / エンコ�
 対応拡張子の一覧は `src/audio_io.rs` に一元化されている:
 
 - `SUPPORTED_AUDIO_EXTS` = `wav / aiff / aif / flac / mp3 / m4a / ogg`
-- `SUPPORTED_VIDEO_EXTS` = `mp4 / mov / m4v / 3gp / 3g2`
+- `SUPPORTED_VIDEO_EXTS` = `mp4 / mov / m4v / 3gp / 3g2 / mts / m2ts`
+  (`.mts` / `.m2ts` は先頭がトランスポートストリームのときだけ行になる。§1 の下を参照)
 - `SUPPORTED_EXTS` = 上記の合算 (読み込みの窓口)
 - `is_encodable_extension` = **書き出せる**拡張子 = 音声のみ
 
@@ -56,7 +57,8 @@ Media Foundation、`src/audio_mf.rs`）。借りられる環境では mp4 / m4a 
 | M4A (ALAC) | symphonia (`isomp4`/`alac`) | 非対応 | 読み込み専用 |
 | OGG (Vorbis) | symphonia (`ogg`/`vorbis`) | vorbis_rs quality-VBR | ステレオまで |
 | MP4 / MOV / M4V / 3GP / 3G2 (音声) | AAC は OS デコーダー / それ以外は symphonia | **非対応 (読み込み専用)** | ALAC / QuickTime PCM は symphonia。OS デコーダーの無い環境の AAC のみ `AAC UNSUPPORTED`＋無音タイムライン |
-| MP4 / MOV / M4V / 3GP / 3G2 (映像) | Windows: Media Foundation / 全 OS: openh264 (H.264 のみ) | 非対応 | エディタの Mini Meter にプレビュー表示するためだけにデコードする |
+| MP4 / MOV / M4V / 3GP / 3G2 (映像) | ProRes 422/4444: 全 OS で内蔵 (`oxideav-prores`) / Windows: Media Foundation / `video` feature: openh264 (H.264 のみ) | 非対応 | プレビュー専用 (Mini Meter・ポップアウトビューア・リストのサムネイル・Multi Edits の映像トラック) |
+| MTS / M2TS (映像) | Windows: Media Foundation のみ | 非対応 | 音声 (AC-3 / LPCM) は全 OS で再生。映像は Windows 以外では `no preview` |
 
 ### 1.1 WAV 読み込みの受理範囲
 
@@ -208,7 +210,9 @@ export 側の marker / loop 再書き込み (`export_ops.rs`)。
 | 書き出し・破壊的編集・per-file gain を禁止 | 動画コンテナ | 映像エンコーダが無く、書き戻すと映像を失うか要求と違うファイルになるため。エディタはツールパネル全体を無効化し `READ-ONLY` バッジを出す |
 | loop / marker を sidecar のみに書く | 動画コンテナ | native な atom はあるが、元ファイルを一切書き換えない方針のため |
 | Mini Meter に映像パネルを表示 | 動画コンテナ | SCOPE の左。幅が足りないときは SCOPE から先に隠れる |
-| リストのサムネイルに 1 フレーム目を使う | 動画コンテナ | 埋め込みアートワークが無い場合のみ。`perf_profile` の tier で同時実行数を制限し、Low tier では行わない |
+| リストのサムネイルに 1 フレーム目を使う | 動画コンテナ | 埋め込みアートワークが無い場合のみ。`perf_profile` の tier で同時実行数を制限し、Low tier では行わない。Art セルにホバーすると 240px の 1 フレーム目を出す (同じ制限) |
+| Resolution / FPS / Video 列 | 動画コンテナ | ヘッダのみ (`VideoContainer::probe`、サンプル索引は作らない)。既定は非表示。解像度は画素数でソートする。CLI の `list query` / `editor inspect` は `video` オブジェクトで同じ値を返す |
+| 別ウィンドウのビューア | 動画コンテナ | 映像パネルの ↗ から開く。再生中のソースがその動画のときだけ追従する |
 
 ## 7. インストーラ / OS 関連付け
 

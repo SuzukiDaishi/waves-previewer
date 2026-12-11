@@ -194,7 +194,6 @@ struct EffectGraphResolved {
 
 #[derive(Clone)]
 struct EditorTargetState {
-    #[allow(dead_code)]
     path: PathBuf,
     display_path: String,
     total_samples: Option<usize>,
@@ -1404,6 +1403,21 @@ fn list_columns(_args: ListColumnsArgs) -> Result<CliCommandOutput> {
         ColumnDescriptor {
             key: "blank_pad",
             description: "NG when leading or trailing blank exceeds the configured limits",
+            enabled_by_default: false,
+        },
+        ColumnDescriptor {
+            key: "video_resolution",
+            description: "Video picture size (display, after rotation)",
+            enabled_by_default: false,
+        },
+        ColumnDescriptor {
+            key: "frame_rate",
+            description: "Video frame rate",
+            enabled_by_default: false,
+        },
+        ColumnDescriptor {
+            key: "video_codec",
+            description: "Video codec",
             enabled_by_default: false,
         },
         ColumnDescriptor {
@@ -3703,6 +3717,9 @@ fn list_row_for_entry(
             system_time_json(info.modified_at),
         );
     }
+    if crate::media_kind::is_video_path(&path) {
+        row.insert("video".to_string(), video_summary_json(&path));
+    }
     row.insert("wave".to_string(), json!(true));
     if include_overlays {
         if let Some(overlay) = resolve_list_overlay(session, &path, info.as_ref())? {
@@ -3717,6 +3734,25 @@ fn list_row_for_entry(
         }
     }
     Ok(row)
+}
+
+/// A video row's picture, as the list columns show it; `null` when the
+/// container could not be read.
+fn video_summary_json(path: &Path) -> Value {
+    match crate::video::probe_video_stream(path) {
+        Ok(info) => {
+            let summary = crate::video::VideoSummary::from_info(&info);
+            json!({
+                "width": summary.size.map(|(w, _)| w),
+                "height": summary.size.map(|(_, h)| h),
+                "fps": summary.fps(),
+                "frame_rate": summary.frame_rate.map(|r| format!("{}/{}", r.num, r.den)),
+                "codec": summary.codec_label,
+                "duration": info.duration_secs,
+            })
+        }
+        Err(err) => json!({ "error": err.to_string() }),
+    }
 }
 
 fn project_for_list_render(
@@ -3863,6 +3899,16 @@ fn resolve_editor_state_for_input(input: &Path) -> Result<EditorTargetState> {
 }
 
 fn editor_state_json(state: &EditorTargetState) -> Value {
+    let mut out = editor_state_json_base(state);
+    if crate::media_kind::is_video_path(&state.path) {
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("video".to_string(), video_summary_json(&state.path));
+        }
+    }
+    out
+}
+
+fn editor_state_json_base(state: &EditorTargetState) -> Value {
     json!({
         "path": state.display_path,
         "file_meta": {
@@ -4973,6 +5019,9 @@ fn parse_list_column_config(raw: &str) -> Result<ListColumnConfig> {
         edge_zero: false,
         over_peak: false,
         blank_pad: false,
+        video_resolution: false,
+        frame_rate: false,
+        video_codec: false,
     };
     for key in raw.split(',').map(str::trim).filter(|key| !key.is_empty()) {
         match key {
@@ -5008,6 +5057,9 @@ fn parse_list_column_config(raw: &str) -> Result<ListColumnConfig> {
             "wave" => cfg.wave = true,
             "comments" => cfg.comments = true,
             "note" => cfg.note = true,
+            "video_resolution" => cfg.video_resolution = true,
+            "frame_rate" => cfg.frame_rate = true,
+            "video_codec" => cfg.video_codec = true,
             other => bail!("unknown list column key: {other}"),
         }
     }
@@ -5048,6 +5100,9 @@ fn project_list_columns_from_config(cfg: ListColumnConfig) -> ProjectListColumns
         edge_zero: cfg.edge_zero,
         over_peak: cfg.over_peak,
         blank_pad: cfg.blank_pad,
+        video_resolution: cfg.video_resolution,
+        frame_rate: cfg.frame_rate,
+        video_codec: cfg.video_codec,
         order: Vec::new(),
         widths: Vec::new(),
         metadata: Vec::new(),

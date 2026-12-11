@@ -2513,15 +2513,38 @@ impl crate::app::WavesPreviewer {
 
     #[cfg_attr(not(feature = "kittest"), allow(dead_code))]
     pub(super) fn add_trim_range_as_virtual(&mut self, tab_idx: usize, range: (usize, usize)) {
+        self.add_range_as_virtual(tab_idx, range, "trim");
+    }
+
+    /// The whole of a tab's audio as a new virtual row, ready to edit.
+    ///
+    /// For a video this is how its sound becomes editable: the video stays
+    /// read-only, and the copy keeps the trim chain back to it, so its editor
+    /// still shows the picture (`video_ops::video_source_for_path`) and it
+    /// can be written into a copy of the video later.
+    pub(super) fn add_tab_audio_as_virtual(&mut self, tab_idx: usize) -> Option<PathBuf> {
+        let len = self.tabs.get(tab_idx).map(|tab| tab.samples_len)?;
+        if len == 0 {
+            return None;
+        }
+        self.add_range_as_virtual(tab_idx, (0, len), "audio")
+    }
+
+    /// `range` of the tab's audio as a new virtual row named
+    /// `<stem> (<label>)`. Returns the new row's path.
+    fn add_range_as_virtual(
+        &mut self,
+        tab_idx: usize,
+        range: (usize, usize),
+        label: &str,
+    ) -> Option<PathBuf> {
         // "Set" in Trim inspector can route transport to preview mono.
         // Restore the visible editor waveform before creating/selecting the virtual item.
         self.clear_preview_if_any(tab_idx);
-        let Some(tab) = self.tabs.get(tab_idx) else {
-            return;
-        };
+        let tab = self.tabs.get(tab_idx)?;
         let (s, e) = range;
         if e <= s || e > tab.samples_len {
-            return;
+            return None;
         }
         let source_path = tab.path.clone();
         let source_name = tab.display_name.clone();
@@ -2638,11 +2661,17 @@ impl crate::app::WavesPreviewer {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("clip");
-        let ext = std::path::Path::new(&source_name)
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("wav");
-        let name = self.unique_virtual_display_name(&format!("{base} (trim).{ext}"));
+        // A row named like a video would be taken for one (and refused every
+        // edit), so audio cut from a video is named as the WAV it will save as.
+        let ext = if crate::media_kind::is_video_path(&source_path) {
+            "wav"
+        } else {
+            std::path::Path::new(&source_name)
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("wav")
+        };
+        let name = self.unique_virtual_display_name(&format!("{base} ({label}).{ext}"));
         let mut item =
             self.make_virtual_item(name, audio, source_sr, bits_per_sample, virtual_state);
         if let Some(meta) = item.meta.as_mut() {
@@ -2678,6 +2707,7 @@ impl crate::app::WavesPreviewer {
                 added_path.display()
             ));
         }
+        Some(added_path)
     }
 
     pub(super) fn editor_apply_gain_range(

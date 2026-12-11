@@ -13,7 +13,7 @@
 //! parsing its header (which on a non-faststart movie seeks to the end) and
 //! every decode happen on the worker.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::Arc;
@@ -47,6 +47,9 @@ pub(super) enum VideoFrameMsg {
     Opened {
         tab_id: u64,
         info: crate::video::VideoStreamInfo,
+        /// When each picture is shown, for frame stepping; `None` when the
+        /// backend keeps no index.
+        frame_times: Option<Arc<[f64]>>,
     },
     /// A run of frames in presentation order, for one request.
     Frames {
@@ -119,11 +122,10 @@ impl WavesPreviewer {
         let Some(tab) = self.tabs.get(tab_idx) else {
             return;
         };
-        let path = tab.path.clone();
         let tab_id = tab.tab_id;
-        if !crate::media_kind::is_video_path(&path) || self.is_virtual_path(&path) {
+        let Some((video_path, offset_secs)) = self.video_source_for_path(&tab.path) else {
             return;
-        }
+        };
         if self
             .video_workers
             .iter()
@@ -138,12 +140,48 @@ impl WavesPreviewer {
             return;
         }
 
-        self.spawn_video_worker(tab_id, path);
+        self.spawn_video_worker(tab_id, video_path);
         if let Some(tab) = self.tabs.get_mut(tab_idx) {
+            tab.video_offset_secs = offset_secs;
             if tab.video_panel.is_none() {
                 tab.video_panel = Some(VideoPanelState::new(placeholder_stream_info()));
             }
         }
+    }
+
+    /// The video file whose picture goes with `path`, and where `path`'s
+    /// timeline starts in it.
+    ///
+    /// A video file is its own picture, from 0. A virtual row made from a
+    /// video -- the audio copy "Edit Audio as New Item" makes, or a trim of a
+    /// video tab -- keeps the trim chain it was cut by, so following that
+    /// chain back to a file says which video and from where. Anything else
+    /// has no picture.
+    pub(super) fn video_source_for_path(&self, path: &Path) -> Option<(PathBuf, f64)> {
+        /// A chain longer than this is a cycle, not a history.
+        const MAX_VIRTUAL_CHAIN: usize = 16;
+        let mut current = path.to_path_buf();
+        let mut offset_secs = 0.0f64;
+        for _ in 0..MAX_VIRTUAL_CHAIN {
+            if !self.is_virtual_path(&current) {
+                return crate::media_kind::is_video_path(&current).then_some((current, offset_secs));
+            }
+            let state = self.item_for_path(&current)?.virtual_state.as_ref()?;
+            let sr = state.sample_rate.max(1) as f64;
+            for op in &state.op_chain {
+                match op {
+                    crate::app::types::VirtualOp::Trim { start, .. } => {
+                        offset_secs += *start as f64 / sr;
+                    }
+                }
+            }
+            current = match &state.source {
+                crate::app::types::VirtualSourceRef::FilePath(path)
+                | crate::app::types::VirtualSourceRef::VirtualPath(path) => path.clone(),
+                crate::app::types::VirtualSourceRef::Sidecar(_) => return None,
+            };
+        }
+        None
     }
 
     /// Start a decode worker for the panel `panel_id` (an editor tab's id, or
@@ -185,11 +223,13 @@ impl WavesPreviewer {
             .iter()
             .enumerate()
             .filter(|(_, tab)| {
-                crate::media_kind::is_video_path(&tab.path)
-                    && !self
-                        .video_workers
-                        .iter()
-                        .any(|worker| worker.tab_id == tab.tab_id)
+                !self
+                    .video_workers
+                    .iter()
+                    .any(|worker| worker.tab_id == tab.tab_id)
+                    && (crate::media_kind::is_video_path(&tab.path)
+                        || (tab.video_panel.is_none()
+                            && self.video_source_for_path(&tab.path).is_some()))
             })
             .map(|(idx, _)| idx)
             .collect();
@@ -272,7 +312,8 @@ impl WavesPreviewer {
         ) {
             return false;
         }
-        let target_secs = self.playback_current_source_time_sec().unwrap_or(0.0);
+        let target_secs =
+            self.playback_current_source_time_sec().unwrap_or(0.0) + tab.video_offset_secs;
         if video_prebuffer_ready(panel, target_secs) {
             return false;
         }
@@ -304,8 +345,10 @@ impl WavesPreviewer {
             return;
         };
         let now = Instant::now();
+        let offset_secs = self.tabs[tab_idx].video_offset_secs;
         let current_target = self
             .playback_current_source_time_sec()
+            .map(|secs| secs + offset_secs)
             .unwrap_or(pending.target_secs);
         let frame_secs = self.tabs[tab_idx]
             .video_panel
@@ -401,9 +444,14 @@ impl WavesPreviewer {
         let mut repaint = false;
         for msg in messages {
             match msg {
-                VideoFrameMsg::Opened { tab_id, info } => {
+                VideoFrameMsg::Opened {
+                    tab_id,
+                    info,
+                    frame_times,
+                } => {
                     if let Some(panel) = self.video_panel_for_tab_id(tab_id) {
                         panel.info = info;
+                        panel.frame_times = frame_times;
                         if matches!(panel.status, VideoPanelStatus::Probing) {
                             panel.status = VideoPanelStatus::Ready;
                         }
@@ -826,6 +874,7 @@ pub(super) fn placeholder_stream_info() -> crate::video::VideoStreamInfo {
         rotation: crate::video::Rotation::None,
         duration_secs: 0.0,
         nominal_fps: 0.0,
+        frame_rate: None,
         codec_label: String::new(),
         codec: crate::video::VideoCodec::Unknown,
     }
@@ -858,6 +907,7 @@ fn video_worker_main(
     let _ = tx.send(VideoFrameMsg::Opened {
         tab_id,
         info: decoder.info().clone(),
+        frame_times: decoder.frame_times(),
     });
     crate::ui_wake::wake_ui();
 
@@ -1027,6 +1077,7 @@ mod tests {
             rotation: crate::video::Rotation::None,
             duration_secs: 10.0,
             nominal_fps: 30.0,
+            frame_rate: None,
             codec_label: "test".to_string(),
             codec: crate::video::VideoCodec::H264,
         });

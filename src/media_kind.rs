@@ -8,7 +8,9 @@
 //! gate editing and export, every such decision reads one of the capability
 //! predicates below. Lifting the restriction later (extracting the audio to a
 //! virtual item, say, and letting that be edited) is then a change to this file
-//! rather than an archaeology exercise.
+//! rather than an archaeology exercise. That is what
+//! [`source_allows_audio_extract_for`] does: the video stays read-only, and
+//! its audio leaves as a new file or a new virtual row.
 
 use std::path::Path;
 
@@ -99,6 +101,24 @@ pub fn source_allows_export_for(path: &Path, content: SourceContent) -> bool {
     source_allows_export(path) && !content.object_audio
 }
 
+/// Whether this source's *audio* may be taken out of it -- extracted to an
+/// audio file, or copied into a virtual row to edit -- while the source
+/// itself stays as it is.
+///
+/// True for a video whose audio track this build can read: the picture has
+/// nowhere to go, but the sound decodes like any other audio, and writing it
+/// to a new file of an audio format loses nothing the user asked to keep.
+/// `track_unreadable` is what the list's metadata says (no audio track, or a
+/// codec this build does not decode). Object audio is never extracted this
+/// way: its tracks mean nothing without the scene.
+pub fn source_allows_audio_extract_for(
+    path: &Path,
+    content: SourceContent,
+    track_unreadable: bool,
+) -> bool {
+    is_video_path(path) && !content.object_audio && !track_unreadable
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +133,18 @@ mod tests {
         assert!(!source_allows_destructive_edit_for(&path, objects));
         assert!(!source_allows_export_for(&path, objects));
         assert!(!source_allows_export_for(&PathBuf::from("clip.mp4"), plain));
+    }
+
+    #[test]
+    fn only_a_video_with_readable_audio_can_have_its_audio_taken_out() {
+        let plain = SourceContent::default();
+        let video = PathBuf::from("clip.mp4");
+        assert!(source_allows_audio_extract_for(&video, plain, false));
+        assert!(!source_allows_audio_extract_for(&video, plain, true));
+        // An audio file is simply exported; it has nothing to extract from.
+        assert!(!source_allows_audio_extract_for(&PathBuf::from("a.wav"), plain, false));
+        let objects = SourceContent { object_audio: true };
+        assert!(!source_allows_audio_extract_for(&video, objects, false));
     }
 
     #[test]

@@ -70,10 +70,13 @@ impl WavesPreviewer {
                             .small()
                             .color(Color32::from_rgb(220, 180, 110)),
                     );
-                    widgets::note(
-                        ui,
-                        "A video's audio can be played and measured, but not edited or written back out.",
-                    );
+                    // Read-only for one of two reasons, and each has its own way out.
+                    let why = if crate::media_kind::is_video_path(&tab.path) {
+                        "A video's audio can be played and measured, but not edited in place. Use Edit Audio as New Item (above the waveform, or in the list's row menu) to edit a copy, or Extract Audio to write it to a file."
+                    } else {
+                        "Object audio: its samples are beds and objects. Change it through the Spatial view, and write it out as an ADM BWF."
+                    };
+                    widgets::note(ui, why);
                     ui.disable();
                 }
                 let view = tab.leaf_view_mode();

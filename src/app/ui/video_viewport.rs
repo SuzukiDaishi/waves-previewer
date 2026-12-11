@@ -62,8 +62,9 @@ impl WavesPreviewer {
             | PlaybackSourceKind::ToolPreview
             | PlaybackSourceKind::MultiEdit(_) => false,
         } && source_secs.is_some();
+        let offset_secs = self.tabs[tab_idx].video_offset_secs;
         let video_secs = if source_matches {
-            source_secs.unwrap_or(frozen_secs)
+            source_secs.map(|secs| secs + offset_secs).unwrap_or(frozen_secs)
         } else {
             frozen_secs
         };

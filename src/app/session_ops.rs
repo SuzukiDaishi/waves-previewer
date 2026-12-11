@@ -2530,6 +2530,9 @@ impl super::WavesPreviewer {
                 edge_zero: self.list_columns.edge_zero,
                 over_peak: self.list_columns.over_peak,
                 blank_pad: self.list_columns.blank_pad,
+                video_resolution: self.list_columns.video_resolution,
+                frame_rate: self.list_columns.frame_rate,
+                video_codec: self.list_columns.video_codec,
                 order: self
                     .list_column_layout
                     .iter()
@@ -4472,6 +4475,9 @@ impl super::WavesPreviewer {
             edge_zero: project.app.list_columns.edge_zero,
             over_peak: project.app.list_columns.over_peak,
             blank_pad: project.app.list_columns.blank_pad,
+            video_resolution: project.app.list_columns.video_resolution,
+            frame_rate: project.app.list_columns.frame_rate,
+            video_codec: project.app.list_columns.video_codec,
         };
         if !project.app.list_columns.order.is_empty() {
             let parsed: Vec<super::types::ColumnKey> = project

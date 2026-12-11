@@ -644,6 +644,12 @@ pub struct ProjectListColumns {
     pub over_peak: bool,
     #[serde(default)]
     pub blank_pad: bool,
+    #[serde(default)]
+    pub video_resolution: bool,
+    #[serde(default)]
+    pub frame_rate: bool,
+    #[serde(default)]
+    pub video_codec: bool,
     /// Display order by column name; empty = default order (old files).
     #[serde(default)]
     pub order: Vec<String>,
@@ -2545,6 +2551,7 @@ pub fn missing_file_meta(path: &Path) -> FileMeta {
         marker_fracs: Vec::new(),
         loop_frac: None,
         object_audio: None,
+        video: None,
         decode_error: Some(format!("Missing: {}", path.display())),
     }
 }

@@ -35,6 +35,10 @@ pub(crate) struct SelectionMenuSummary {
     pub can_convert_format: bool,
     /// Rows the transcript job could run on.
     pub transcript_targets: usize,
+    /// Video rows whose audio can be taken out (`video_audio_extractable`).
+    pub extractable_video: usize,
+    /// The first of them, for "Edit Audio as New Item", which works on one.
+    pub first_extractable_video: Option<PathBuf>,
     /// The status every row carries, when they all carry the same one.
     pub shared_status: Option<String>,
     /// Per tag definition, in palette order: whether every row already has it.
@@ -446,6 +450,12 @@ impl WavesPreviewer {
             self.list_max_duration_secs = self.list_max_duration_secs.max(d);
         }
         let updated = if let Some(item) = self.item_for_path_mut(path) {
+            let mut meta = meta;
+            // The picture's summary comes from the header stage only; a full
+            // decode reports the audio and must not wipe it.
+            if meta.video.is_none() {
+                meta.video = item.meta.as_ref().and_then(|old| old.video.clone());
+            }
             item.meta = Some(Box::new(meta));
             if let Some(sr) = sr_hint {
                 self.sample_rate_probe_cache.insert(path.to_path_buf(), sr);
@@ -866,6 +876,12 @@ impl WavesPreviewer {
             if !exportable {
                 summary.can_convert_format = false;
             }
+            if !exportable && self.video_audio_extractable(path) {
+                summary.extractable_video += 1;
+                if summary.first_extractable_video.is_none() {
+                    summary.first_extractable_video = Some(path.to_path_buf());
+                }
+            }
             if !status_mixed {
                 match (&shared_status, status_id.as_ref()) {
                     (_, None) => status_mixed = true,
@@ -1031,6 +1047,9 @@ impl WavesPreviewer {
             SortKey::BlankPad => cols.blank_pad,
             SortKey::CreatedAt => cols.created_at,
             SortKey::ModifiedAt => cols.modified_at,
+            SortKey::VideoResolution => cols.video_resolution,
+            SortKey::FrameRate => cols.frame_rate,
+            SortKey::VideoCodec => cols.video_codec,
             SortKey::Comments => cols.comments,
             SortKey::Status => cols.status,
             SortKey::Tags => cols.tags,

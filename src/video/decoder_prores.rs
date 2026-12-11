@@ -54,6 +54,10 @@ impl ProResDecoder {
 }
 
 impl VideoDecoder for ProResDecoder {
+    fn frame_times(&self) -> Option<std::sync::Arc<[f64]>> {
+        Some(self.container.index.all_pts_secs())
+    }
+
     fn info(&self) -> &VideoStreamInfo {
         &self.container.info
     }

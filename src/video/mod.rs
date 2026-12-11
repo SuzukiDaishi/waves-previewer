@@ -22,6 +22,7 @@
 pub mod annexb;
 pub mod container;
 pub mod frame;
+pub mod timecode;
 
 #[cfg(feature = "video")]
 mod decoder_openh264;
@@ -43,6 +44,7 @@ use anyhow::Result;
 
 pub use container::{VideoCodec, VideoStreamInfo};
 pub use frame::{Rotation, VideoFrame};
+pub use timecode::{FrameRate, VideoTimeDisplay};
 
 /// A positioned reader over a video track's pictures.
 ///
@@ -76,6 +78,14 @@ pub trait VideoDecoder: Send {
     /// cancelled.
     fn next_frame(&mut self, box_px: (u32, u32), cancel: &AtomicBool)
         -> Result<Option<VideoFrame>>;
+
+    /// When every picture is shown, in seconds, ascending -- for stepping
+    /// one frame at a time through a variable-rate recording. `None` when
+    /// the backend has no index (Media Foundation reads the file itself);
+    /// the caller then steps by the frame rate.
+    fn frame_times(&self) -> Option<std::sync::Arc<[f64]>> {
+        None
+    }
 }
 
 /// Why a file has no video preview.
@@ -100,6 +110,79 @@ impl std::fmt::Display for VideoOpenError {
     }
 }
 
+/// What the list says about a file's picture: the part of
+/// [`VideoStreamInfo`] a row keeps, read once by the metadata worker.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoSummary {
+    /// Display size, after rotation. `None` when the container does not say
+    /// (a transport stream's size is in the codec's own headers).
+    pub size: Option<(u32, u32)>,
+    pub frame_rate: Option<FrameRate>,
+    /// Average rate, for a source with no rational one.
+    pub nominal_fps: f32,
+    pub codec_label: String,
+}
+
+impl VideoSummary {
+    pub fn from_info(info: &VideoStreamInfo) -> Self {
+        // The 16x9 placeholder a transport stream reports is a shape, not a size.
+        let placeholder = info.display_width <= 16 && info.display_height <= 9;
+        let size = (!placeholder && info.display_width > 0 && info.display_height > 0)
+            .then_some((info.display_width, info.display_height));
+        Self {
+            size,
+            frame_rate: info.frame_rate,
+            nominal_fps: info.nominal_fps,
+            codec_label: info.codec_label.clone(),
+        }
+    }
+
+    /// `1920×1080`, or empty when unknown.
+    pub fn resolution_label(&self) -> String {
+        self.size
+            .map(|(w, h)| format!("{w}×{h}"))
+            .unwrap_or_default()
+    }
+
+    /// Pixels, for sorting by resolution.
+    pub fn pixel_count(&self) -> Option<u64> {
+        self.size.map(|(w, h)| u64::from(w) * u64::from(h))
+    }
+
+    /// Frames per second, rational when known.
+    pub fn fps(&self) -> Option<f64> {
+        self.frame_rate.map(FrameRate::fps).or_else(|| {
+            (self.nominal_fps.is_finite() && self.nominal_fps > 0.0)
+                .then_some(self.nominal_fps as f64)
+        })
+    }
+
+    /// `29.97`, or empty when unknown.
+    pub fn fps_label(&self) -> String {
+        match self.frame_rate {
+            Some(rate) => rate.label(),
+            None => self.fps().map(|fps| format!("{fps:.2}")).unwrap_or_default(),
+        }
+    }
+
+    /// One line for a tooltip: `1920×1080 · 29.97 fps · H.264`.
+    pub fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        let res = self.resolution_label();
+        if !res.is_empty() {
+            parts.push(res);
+        }
+        let fps = self.fps_label();
+        if !fps.is_empty() {
+            parts.push(format!("{fps} fps"));
+        }
+        if !self.codec_label.is_empty() {
+            parts.push(self.codec_label.clone());
+        }
+        parts.join(" · ")
+    }
+}
+
 /// What a file's video track looks like, without opening a decoder.
 ///
 /// Used to decide whether the editor should reserve a video panel at all, and
@@ -108,10 +191,7 @@ pub fn probe_video_stream(path: &Path) -> Result<VideoStreamInfo, VideoOpenError
     if crate::mpegts::is_mpegts_path(path) {
         return ts_stream_info(path).map(|(info, _)| info);
     }
-    match container::VideoContainer::open(path) {
-        Ok(container) => Ok(container.info),
-        Err(err) => Err(classify_open_error(&err)),
-    }
+    container::VideoContainer::probe(path).map_err(|err| classify_open_error(&err))
 }
 
 fn classify_open_error(err: &anyhow::Error) -> VideoOpenError {
@@ -160,6 +240,10 @@ fn ts_stream_info(path: &Path) -> Result<(VideoStreamInfo, f64), VideoOpenError>
         rotation: Rotation::None,
         duration_secs,
         nominal_fps,
+        frame_rate: video
+            .pts_step
+            .filter(|step| *step > 0)
+            .and_then(|step| FrameRate::new(PTS_CLOCK_HZ as u64, step as u64)),
         codec_label: video.kind.label().to_string(),
         codec,
     };

@@ -43,6 +43,10 @@ pub struct VideoStreamInfo {
     /// per-sample timestamps, because variable-frame-rate recordings are
     /// common and this number lies about them.
     pub nominal_fps: f32,
+    /// The frame rate as a rational, for timecode and frame stepping. From
+    /// the most common sample duration, so a variable-rate recording reports
+    /// the rate most of its frames run at. `None` when nothing says.
+    pub frame_rate: Option<super::timecode::FrameRate>,
     /// Human-readable codec name for the "no preview" message.
     pub codec_label: String,
     /// Whether a decoder in this build can handle the codec.
@@ -136,6 +140,16 @@ impl SampleIndex {
             .map(|pos| *pos as usize)
     }
 
+    /// Every sample's presentation time in seconds, ascending.
+    pub fn all_pts_secs(&self) -> std::sync::Arc<[f64]> {
+        let scale = self.timescale.max(1) as f64;
+        self.entries
+            .iter()
+            .map(|e| e.pts as f64 / scale)
+            .collect::<Vec<_>>()
+            .into()
+    }
+
     pub fn pts_secs(&self, position: usize) -> Option<f64> {
         self.entries
             .get(position)
@@ -187,52 +201,12 @@ impl VideoContainer {
     /// or it has no video track. Neither says anything about the audio track,
     /// which is decoded by a wholly separate path.
     pub fn open(path: &Path) -> Result<Self> {
-        let file = File::open(path).with_context(|| format!("open video: {}", path.display()))?;
-        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
-        let reader = BufReader::new(file);
-        let reader = Mp4Reader::read_header(reader, size)
-            .map_err(|e| anyhow::anyhow!("mp4 header: {e:?}"))?;
-
-        let mut picked: Option<u32> = None;
-        // HashMap iteration order is arbitrary, so choose the lowest track id
-        // rather than "whichever comes out first" — two video tracks (a movie
-        // plus a thumbnail track) must resolve the same way every open.
-        let mut best_id = u32::MAX;
-        for (&track_id, track) in reader.tracks() {
-            if matches!(track.track_type(), Ok(TrackType::Video)) && track_id < best_id {
-                best_id = track_id;
-                picked = Some(track_id);
-            }
-        }
-        let track_id = picked.context("no video track")?;
+        let (reader, track_id) = open_video_track(path)?;
         let track = reader
             .tracks()
             .get(&track_id)
             .context("video track vanished")?;
-
-        let codec = match track.media_type() {
-            Ok(MediaType::H264) => VideoCodec::H264,
-            Ok(MediaType::H265) => VideoCodec::H265,
-            Ok(MediaType::VP9) => VideoCodec::Vp9,
-            _ => VideoCodec::Unknown,
-        };
-        let matrix = &track.trak.tkhd.matrix;
-        let rotation = Rotation::from_matrix(matrix.a, matrix.b, matrix.c, matrix.d);
-        let coded_width = track.width() as u32;
-        let coded_height = track.height() as u32;
-        let (display_width, display_height) = rotation.apply_to_size(coded_width, coded_height);
-        let info = VideoStreamInfo {
-            coded_width,
-            coded_height,
-            display_width,
-            display_height,
-            rotation,
-            duration_secs: track.duration().as_secs_f64(),
-            nominal_fps: track.frame_rate() as f32,
-            codec_label: codec.label().to_string(),
-            codec,
-        };
-
+        let info = stream_info_for(track);
         let params = avc_parameter_sets(track);
         let index = build_sample_index(track)?;
 
@@ -244,32 +218,33 @@ impl VideoContainer {
             index,
         };
         if container.info.codec == VideoCodec::Unknown {
-            container.recognise_prores();
+            if let Ok(Some(first)) = container.read_sample_at(0) {
+                recognise_prores(&mut container.info, &first);
+            }
         }
         Ok(container)
     }
 
-    /// Name a ProRes track from its first frame.
-    ///
-    /// `mp4` keeps only the sample entries it models (`avc1`, `hev1`, `vp09`,
-    /// ...) and discards the rest, so an `ap4h` / `apch` track reaches here as
-    /// `Unknown` with its four-character code already gone. Every ProRes
-    /// sample carries its own frame header behind an `icpf` marker, which is
-    /// as reliable a signature and also says 4:4:4 or 4:2:2. Only tracks
-    /// nothing else recognised pay for this one-sample read.
-    fn recognise_prores(&mut self) {
-        let Ok(Some(first)) = self.read_sample_at(0) else {
-            return;
-        };
-        let Ok((header, _)) = oxideav_prores::frame::parse_frame(&first) else {
-            return;
-        };
-        self.info.codec = VideoCodec::ProRes;
-        self.info.codec_label = match header.chroma_format {
-            oxideav_prores::frame::ChromaFormat::Y444 => "ProRes 4444",
-            oxideav_prores::frame::ChromaFormat::Y422 => "ProRes 422",
+    /// What [`VideoContainer::open`] would say about the track, without
+    /// building the sample index -- the list asks this of every video row,
+    /// and a two-hour movie's index is millions of entries nobody needs for
+    /// a resolution column.
+    pub fn probe(path: &Path) -> Result<VideoStreamInfo> {
+        let (mut reader, track_id) = open_video_track(path)?;
+        let track = reader
+            .tracks()
+            .get(&track_id)
+            .context("video track vanished")?;
+        if track.sample_count() == 0 {
+            anyhow::bail!("video track has no samples");
         }
-        .to_string();
+        let mut info = stream_info_for(track);
+        if info.codec == VideoCodec::Unknown {
+            if let Ok(Some(first)) = reader.read_sample(track_id, 1) {
+                recognise_prores(&mut info, &first.bytes);
+            }
+        }
+        Ok(info)
     }
 
     /// Raw AVCC bytes of one sample, addressed by index position.
@@ -283,6 +258,89 @@ impl VideoContainer {
             .map_err(|e| anyhow::anyhow!("read video sample {}: {e:?}", entry.id))?;
         Ok(sample.map(|s| s.bytes.to_vec()))
     }
+}
+
+/// Open `path` on its first video track (the lowest track id, so two video
+/// tracks -- a movie plus a thumbnail track -- resolve the same way every
+/// open).
+///
+/// `Err` here means "no video preview": either the file is not ISO-BMFF, or it
+/// has no video track. Neither says anything about the audio track, which is
+/// decoded by a wholly separate path.
+fn open_video_track(path: &Path) -> Result<(Mp4Reader<BufReader<File>>, u32)> {
+    let file = File::open(path).with_context(|| format!("open video: {}", path.display()))?;
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let reader = BufReader::new(file);
+    let reader =
+        Mp4Reader::read_header(reader, size).map_err(|e| anyhow::anyhow!("mp4 header: {e:?}"))?;
+    let track_id = reader
+        .tracks()
+        .iter()
+        .filter(|(_, track)| matches!(track.track_type(), Ok(TrackType::Video)))
+        .map(|(&id, _)| id)
+        .min()
+        .context("no video track")?;
+    Ok((reader, track_id))
+}
+
+/// What the track header and sample tables say, before any sample is read.
+fn stream_info_for(track: &mp4::Mp4Track) -> VideoStreamInfo {
+    let codec = match track.media_type() {
+        Ok(MediaType::H264) => VideoCodec::H264,
+        Ok(MediaType::H265) => VideoCodec::H265,
+        Ok(MediaType::VP9) => VideoCodec::Vp9,
+        _ => VideoCodec::Unknown,
+    };
+    let matrix = &track.trak.tkhd.matrix;
+    let rotation = Rotation::from_matrix(matrix.a, matrix.b, matrix.c, matrix.d);
+    let coded_width = track.width() as u32;
+    let coded_height = track.height() as u32;
+    let (display_width, display_height) = rotation.apply_to_size(coded_width, coded_height);
+    VideoStreamInfo {
+        coded_width,
+        coded_height,
+        display_width,
+        display_height,
+        rotation,
+        duration_secs: track.duration().as_secs_f64(),
+        nominal_fps: track.frame_rate() as f32,
+        frame_rate: dominant_frame_rate(track),
+        codec_label: codec.label().to_string(),
+        codec,
+    }
+}
+
+/// Name a ProRes track from its first frame.
+///
+/// `mp4` keeps only the sample entries it models (`avc1`, `hev1`, `vp09`,
+/// ...) and discards the rest, so an `ap4h` / `apch` track reaches here as
+/// `Unknown` with its four-character code already gone. Every ProRes sample
+/// carries its own frame header behind an `icpf` marker, which is as reliable
+/// a signature and also says 4:4:4 or 4:2:2. Only tracks nothing else
+/// recognised pay for this one-sample read.
+fn recognise_prores(info: &mut VideoStreamInfo, first: &[u8]) {
+    let Ok((header, _)) = oxideav_prores::frame::parse_frame(first) else {
+        return;
+    };
+    info.codec = VideoCodec::ProRes;
+    info.codec_label = match header.chroma_format {
+        oxideav_prores::frame::ChromaFormat::Y444 => "ProRes 4444",
+        oxideav_prores::frame::ChromaFormat::Y422 => "ProRes 422",
+    }
+    .to_string();
+}
+
+/// The frame rate most of the track's samples run at: the `stts` delta
+/// covering the most samples, over the media timescale.
+fn dominant_frame_rate(track: &mp4::Mp4Track) -> Option<super::timecode::FrameRate> {
+    let entries = &track.trak.mdia.minf.stbl.stts.entries;
+    let delta = entries
+        .iter()
+        .filter(|e| e.sample_delta > 0)
+        .max_by_key(|e| e.sample_count)
+        .map(|e| e.sample_delta)?;
+    super::timecode::FrameRate::from_timescale(track.timescale(), delta)
+        .or_else(|| super::timecode::FrameRate::from_fps(track.frame_rate()))
 }
 
 fn avc_parameter_sets(track: &mp4::Mp4Track) -> ParameterSets {

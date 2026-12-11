@@ -855,6 +855,12 @@ pub enum SortKey {
     BlankPad,
     CreatedAt,
     ModifiedAt,
+    /// A video's picture size; sorts by pixel count.
+    VideoResolution,
+    /// A video's frame rate.
+    FrameRate,
+    /// A video's codec.
+    VideoCodec,
     External(usize),
     Metadata(usize),
     /// How many comments the session's conversation has about the row.
@@ -874,7 +880,7 @@ pub enum SortKey {
 impl SortKey {
     /// Every built-in key with the name sessions store it under. External
     /// and metadata columns are named by their column definitions instead.
-    pub const BUILTIN: [(SortKey, &'static str); 28] = [
+    pub const BUILTIN: [(SortKey, &'static str); 31] = [
         (SortKey::File, "File"),
         (SortKey::Folder, "Folder"),
         (SortKey::Transcript, "Transcript"),
@@ -903,6 +909,9 @@ impl SortKey {
         (SortKey::Note, "Note"),
         (SortKey::Gain, "Gain"),
         (SortKey::TranscriptLanguage, "TranscriptLanguage"),
+        (SortKey::VideoResolution, "VideoResolution"),
+        (SortKey::FrameRate, "FrameRate"),
+        (SortKey::VideoCodec, "VideoCodec"),
     ];
 
     /// The stored name of a built-in key; `None` for external and metadata
@@ -945,6 +954,9 @@ impl SortKey {
                 | SortKey::Bpm
                 | SortKey::CreatedAt
                 | SortKey::ModifiedAt
+                | SortKey::VideoResolution
+                | SortKey::FrameRate
+                | SortKey::VideoCodec
                 | SortKey::Metadata(_)
         )
     }
@@ -991,6 +1003,7 @@ impl SortKey {
             | SortKey::LufsMomentary
             | SortKey::Bpm
             | SortKey::Comments
+            | SortKey::FrameRate
             | SortKey::Gain => K::Number,
             SortKey::File
             | SortKey::Folder
@@ -1003,6 +1016,8 @@ impl SortKey {
             | SortKey::Tags
             | SortKey::Note
             | SortKey::TranscriptLanguage
+            | SortKey::VideoResolution
+            | SortKey::VideoCodec
             | SortKey::External(_)
             | SortKey::Metadata(_) => K::Text,
         }
@@ -1124,6 +1139,12 @@ pub enum ColumnId {
     /// How much of the shared session's conversation is about this row.
     Comments,
     Note,
+    /// A video's picture size.
+    VideoResolution,
+    /// A video's frame rate.
+    FrameRate,
+    /// A video's codec.
+    VideoCodec,
 }
 
 /// Unified, stable identity for built-in and metadata-derived list columns.
@@ -1210,6 +1231,9 @@ impl ColumnId {
         ColumnId::Wave,
         ColumnId::Comments,
         ColumnId::Note,
+        ColumnId::VideoResolution,
+        ColumnId::FrameRate,
+        ColumnId::VideoCodec,
     ];
 
     /// Stable identifier used by prefs/session files.
@@ -1247,6 +1271,9 @@ impl ColumnId {
             ColumnId::Wave => "wave",
             ColumnId::Comments => "comments",
             ColumnId::Note => "note",
+            ColumnId::VideoResolution => "video_resolution",
+            ColumnId::FrameRate => "frame_rate",
+            ColumnId::VideoCodec => "video_codec",
         }
     }
 
@@ -1289,6 +1316,9 @@ impl ColumnId {
             ColumnId::Wave => "Wave",
             ColumnId::Comments => "Comments",
             ColumnId::Note => "Note",
+            ColumnId::VideoResolution => "Resolution",
+            ColumnId::FrameRate => "FPS",
+            ColumnId::VideoCodec => "Video Codec",
         }
     }
 
@@ -1329,6 +1359,9 @@ impl ColumnId {
             ColumnId::Wave => cols.wave,
             ColumnId::Comments => cols.comments,
             ColumnId::Note => cols.note,
+            ColumnId::VideoResolution => cols.video_resolution,
+            ColumnId::FrameRate => cols.frame_rate,
+            ColumnId::VideoCodec => cols.video_codec,
         }
     }
 
@@ -1367,6 +1400,9 @@ impl ColumnId {
             ColumnId::Wave => cols.wave = enabled,
             ColumnId::Comments => cols.comments = enabled,
             ColumnId::Note => cols.note = enabled,
+            ColumnId::VideoResolution => cols.video_resolution = enabled,
+            ColumnId::FrameRate => cols.frame_rate = enabled,
+            ColumnId::VideoCodec => cols.video_codec = enabled,
         }
     }
 }
@@ -1424,6 +1460,10 @@ pub struct ListColumnConfig {
     pub edge_zero: bool,
     pub over_peak: bool,
     pub blank_pad: bool,
+    // Video columns: from the container header (default off).
+    pub video_resolution: bool,
+    pub frame_rate: bool,
+    pub video_codec: bool,
 }
 
 impl Default for ListColumnConfig {
@@ -1461,6 +1501,9 @@ impl Default for ListColumnConfig {
             edge_zero: false,
             over_peak: false,
             blank_pad: false,
+            video_resolution: false,
+            frame_rate: false,
+            video_codec: false,
         }
     }
 }
@@ -2849,6 +2892,10 @@ pub enum VideoPanelStatus {
 /// playhead has just reached, with no wait at all.
 pub struct VideoPanelState {
     pub info: crate::video::VideoStreamInfo,
+    /// When each picture is shown, ascending, from the container's index:
+    /// what frame stepping walks. `None` until the worker opens the file, or
+    /// when its backend keeps no index (it then steps by the frame rate).
+    pub frame_times: Option<std::sync::Arc<[f64]>>,
     pub status: VideoPanelStatus,
     /// Decoded frames in presentation order, at and ahead of the playhead.
     pub ring: std::collections::VecDeque<(f64, std::sync::Arc<egui::ColorImage>)>,
@@ -2906,6 +2953,7 @@ impl VideoPanelState {
         let now = std::time::Instant::now();
         Self {
             info,
+            frame_times: None,
             status: VideoPanelStatus::Probing,
             ring: std::collections::VecDeque::new(),
             texture: None,
@@ -3329,6 +3377,12 @@ pub struct EditorTab {
     /// Video preview for a video source; `None` for audio files and for a
     /// video whose container turned out to have no picture in it.
     pub video_panel: Option<VideoPanelState>,
+    /// Where this tab's timeline starts in its video, in seconds. Zero for a
+    /// video file itself; for an audio copy made from part of one (a virtual
+    /// row whose trim chain ends at a video file) it is where that part
+    /// began, so the picture shown is the one the sound came from. Set
+    /// with the decode worker (`video_ops::ensure_video_workers`).
+    pub video_offset_secs: f64,
     pub world_f0_draft: Option<WorldF0Draft>, // WORLD F0 edit draft (transient)
     pub world_ap_draft: Option<WorldApDraft>, // WORLD aperiodicity draft (transient)
     pub world_f0_focus: bool,                 // WORLD view: zoom the freq axis onto the F0 range
@@ -3662,6 +3716,7 @@ impl EditorTab {
             mini_meter: crate::app::types::MiniMeterState::default(),
             spatial: Default::default(),
             video_panel: None,
+            video_offset_secs: 0.0,
             world_f0_draft: None,
             world_ap_draft: None,
             world_f0_focus: false,
@@ -3759,6 +3814,11 @@ pub struct FileMeta {
     /// fully decoded for the list -- there is no programme to measure until
     /// the scene is rendered. See `docs/SPATIAL_AUDIO_SPEC.md`.
     pub object_audio: Option<std::sync::Arc<crate::spatial::ObjectAudioSummary>>,
+    /// The picture of a video source (size, frame rate, codec), read from
+    /// the container header alone. `None` for audio and for a video whose
+    /// container could not be read. A later full decode does not re-read
+    /// it: `set_meta_for_path` keeps what the header stage found.
+    pub video: Option<std::sync::Arc<crate::video::VideoSummary>>,
     pub channels: u16,
     /// Which speaker each channel feeds, as a WAVE channel mask, when the
     /// file says. See `app::channel_layout_ops`.
@@ -6744,6 +6804,7 @@ mod video_panel_state_tests {
             rotation: crate::video::Rotation::None,
             duration_secs: 10.0,
             nominal_fps: 30.0,
+            frame_rate: None,
             codec_label: "test".to_string(),
             codec: crate::video::VideoCodec::Unknown,
         });

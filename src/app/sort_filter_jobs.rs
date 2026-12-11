@@ -202,6 +202,17 @@ impl WavesPreviewer {
             SortKey::BlankPad => Self::qa_value(self.qa_blank_pad_for_path(&item.path)),
             SortKey::CreatedAt => num(since_epoch(m.and_then(|m| m.created_at))),
             SortKey::ModifiedAt => num(since_epoch(m.and_then(|m| m.modified_at))),
+            SortKey::VideoResolution => m
+                .and_then(|m| m.video.as_deref())
+                .map(|v| v.resolution_label())
+                .filter(|s| !s.is_empty())
+                .map(|s| CellValue::Text(Cow::Owned(s)))
+                .unwrap_or(CellValue::Missing),
+            SortKey::FrameRate => num(m.and_then(|m| m.video.as_deref()).and_then(|v| v.fps())),
+            SortKey::VideoCodec => m
+                .and_then(|m| m.video.as_deref())
+                .map(|v| text(v.codec_label.as_str()))
+                .unwrap_or(CellValue::Missing),
             SortKey::External(idx) => self
                 .external_visible_columns
                 .get(idx)
@@ -290,6 +301,14 @@ impl WavesPreviewer {
             SortKey::OverPeak => OwnedKey::Num(self.qa_over_peak_for_path(&item.path).sort_rank()),
             SortKey::BlankPad => OwnedKey::Num(self.qa_blank_pad_for_path(&item.path).sort_rank()),
             SortKey::Metadata(index) => self.metadata_owned_sort_key(&item.path, index),
+            // "1920×1080" sorts by area, not by its spelling.
+            SortKey::VideoResolution => OwnedKey::Num(
+                item.meta
+                    .as_deref()
+                    .and_then(|m| m.video.as_deref())
+                    .and_then(|v| v.pixel_count())
+                    .map(|px| px as f64),
+            ),
             _ => match self.column_value(item, key) {
                 CellValue::Text(t) => OwnedKey::Str(t.into_owned()),
                 CellValue::Texts(v) => OwnedKey::Str(v.join(", ")),

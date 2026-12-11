@@ -468,6 +468,7 @@ fn basic_header_meta(path: &PathBuf) -> Result<FileMeta, FileMeta> {
             } else {
                 truehd_summary
             },
+            video: video_summary(path),
             channel_mask: info.channel_mask,
             channels: info.channels,
             sample_rate: info.sample_rate,
@@ -530,6 +531,7 @@ fn basic_header_meta(path: &PathBuf) -> Result<FileMeta, FileMeta> {
                 marker_fracs: Vec::new(),
                 loop_frac: None,
                 object_audio: None,
+                video: None,
                 decode_error: Some(if track_is_aac {
                     "AAC UNSUPPORTED".to_string()
                 } else {
@@ -569,6 +571,16 @@ fn enrich_header_meta(path: &PathBuf, meta: &mut FileMeta) {
     meta.marker_fracs = marker_fracs;
     meta.loop_frac = loop_frac;
     meta.decode_error = aac_unsupported.then(|| "AAC UNSUPPORTED".to_string());
+}
+
+/// The picture's summary for a video source; `None` for audio.
+fn video_summary(path: &PathBuf) -> Option<std::sync::Arc<crate::video::VideoSummary>> {
+    if !crate::media_kind::is_video_path(path) {
+        return None;
+    }
+    crate::video::probe_video_stream(path)
+        .ok()
+        .map(|info| std::sync::Arc::new(crate::video::VideoSummary::from_info(&info)))
 }
 
 fn no_audio_video_meta(path: &PathBuf, allow_video_poster: bool) -> Option<FileMeta> {
@@ -627,6 +639,7 @@ fn no_audio_video_meta(path: &PathBuf, allow_video_poster: bool) -> Option<FileM
         marker_fracs: Vec::new(),
         loop_frac: None,
         object_audio: None,
+        video: Some(std::sync::Arc::new(crate::video::VideoSummary::from_info(&video))),
         decode_error: None,
     })
 }
@@ -778,6 +791,7 @@ fn decode_full_meta(
             marker_fracs,
             loop_frac,
             object_audio: None,
+            video: None,
             decode_error: if decode_errors > 0 {
                 Some(format!("DecodeError x{decode_errors}"))
             } else {
@@ -858,6 +872,7 @@ fn decode_full_meta(
             marker_fracs,
             loop_frac,
             object_audio: None,
+            video: None,
             decode_error: if decode_errors > 0 {
                 Some(format!("DecodeError x{decode_errors} (prefix)"))
             } else {
@@ -1127,6 +1142,37 @@ mod tests {
         assert!(full.audio_track_absent);
         assert!(full.decode_error.is_none());
         assert!(full.thumb.is_empty(), "no waveform should be invented");
+    }
+
+    /// The header stage says what the picture is, for the list's video
+    /// columns, whether or not the audio can be read.
+    #[test]
+    fn video_headers_carry_the_picture_summary() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("test_samples").join("video");
+        for name in ["video_no_audio_6s_30fps.mp4", "video_sync_6s_30fps.mp4"] {
+            let header = header_meta(&dir.join(name)).expect("valid video header");
+            let video = header.video.expect("a video row knows its picture");
+            assert_eq!(video.size, Some((1920, 1080)), "{name}");
+            assert_eq!(video.fps_label(), "30", "{name}");
+            assert_eq!(video.codec_label, "H.264", "{name}");
+        }
+        let prores = header_meta(&dir.join("prores_422hq_64x48.mov")).expect("prores header");
+        let video = prores.video.expect("prores picture");
+        assert_eq!(video.size, Some((64, 48)));
+        assert_eq!(video.fps_label(), "24");
+        assert_eq!(video.codec_label, "ProRes 422");
+        // An audio file has no picture.
+        let wav = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("test_samples")
+            .join("formats");
+        if let Some(first) = std::fs::read_dir(&wav)
+            .ok()
+            .and_then(|mut it| it.find_map(|e| e.ok().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "wav"))))
+        {
+            if let Ok(meta) = header_meta(&first) {
+                assert!(meta.video.is_none());
+            }
+        }
     }
 
     /// Either the OS lends an AAC decoder and the track behaves like any other

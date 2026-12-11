@@ -138,6 +138,17 @@ impl WavesPreviewer {
         } else {
             stroke
         };
+        let tooltip = match item.meta.as_deref().and_then(|m| m.video.as_deref()) {
+            Some(video) => {
+                let picture = video.describe();
+                if picture.is_empty() {
+                    tooltip
+                } else {
+                    format!("{tooltip}\n{picture}")
+                }
+            }
+            None => tooltip,
+        };
         (label, tooltip, fill, stroke)
     }
 

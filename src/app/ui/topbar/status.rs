@@ -82,6 +82,7 @@ struct ListLoadingStatus {
 #[derive(Clone, Copy)]
 enum TopbarActivityCancel {
     Processing,
+    ExtractVideoAudio,
     EditorDecode,
     EffectGraph,
     HeavyPreview,
@@ -742,6 +743,16 @@ impl WavesPreviewer {
                 cancel: None,
             });
         }
+        if let Some((done, total)) = self.extract_video_audio_progress() {
+            let total = total.max(1);
+            let done = done.min(total);
+            items.push(TopbarActivityItem {
+                label: format!("Extracting audio: {done}/{total}"),
+                progress: Some(done as f32 / total as f32),
+                show_percentage: true,
+                cancel: Some(TopbarActivityCancel::ExtractVideoAudio),
+            });
+        }
         if let Some(csv) = &self.csv_export_state {
             let total = csv.total.max(1);
             let done = csv.done.min(total);
@@ -785,6 +796,7 @@ impl WavesPreviewer {
             TopbarActivityCancel::EditorApply => self.cancel_editor_apply(),
             TopbarActivityCancel::VirtualTrim => self.cancel_virtual_trim_job(),
             TopbarActivityCancel::SessionOpen => self.cancel_session_open(),
+            TopbarActivityCancel::ExtractVideoAudio => self.cancel_extract_video_audio(),
             TopbarActivityCancel::PluginProcess => self.cancel_plugin_process(),
             TopbarActivityCancel::BulkResample => {
                 if let Some(state) = &mut self.bulk_resample_state {

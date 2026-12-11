@@ -477,14 +477,28 @@ impl crate::app::WavesPreviewer {
                                             stroke,
                                         );
                                     }
+                                    let hover_poster = (resp2.hovered()
+                                        && crate::media_kind::is_video_path(&path_owned))
+                                    .then(|| self.list_hover_poster(&path_owned));
                                     let resp2 = self
                                         .attach_row_context_menu(resp2, row_idx, ctx)
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text(if cover_art.is_some() {
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let resp2 = match hover_poster {
+                                        Some(crate::app::list_poster_ops::HoverPoster::Ready(texture)) => {
+                                            resp2.on_hover_ui(|ui| {
+                                                let size = texture.size_vec2();
+                                                ui.add(egui::Image::from_texture(&texture).fit_to_exact_size(size));
+                                                ui.label(RichText::new(tooltip.clone()).small());
+                                            })
+                                        }
+                                        Some(crate::app::list_poster_ops::HoverPoster::Loading) => resp2
+                                            .on_hover_text(format!("{tooltip}\nLoading picture…")),
+                                        _ => resp2.on_hover_text(if cover_art.is_some() {
                                             "Embedded artwork".to_string()
                                         } else {
                                             tooltip
-                                        });
+                                        }),
+                                    };
                                     if resp2.double_clicked() && cover_art.is_some() {
                                         self.open_list_art_window(ctx, &path_owned);
                                     } else if resp2.clicked_by(egui::PointerButton::Primary) {
@@ -1204,6 +1218,40 @@ impl crate::app::WavesPreviewer {
                                             .sense(Sense::click()),
                                         )
                                         .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let resp = self.attach_row_context_menu(resp, row_idx, ctx);
+                                    if resp.clicked_by(egui::PointerButton::Primary) {
+                                        clicked_to_load = true;
+                                    }
+                                });
+                            }
+                            C::VideoResolution | C::FrameRate | C::VideoCodec => {
+                                row.col(|ui| {
+                                    if let Some(bg) = row_bg {
+                                        ui.painter().rect_filled(ui.max_rect(), 0.0, bg);
+                                    }
+                                    ui.visuals_mut().override_text_color = row_fg;
+                                    let video = self
+                                        .meta_for_path(&path_owned)
+                                        .and_then(|m| m.video.clone());
+                                    let label = video
+                                        .as_deref()
+                                        .map(|v| match sorted_col {
+                                            C::VideoResolution => v.resolution_label(),
+                                            C::FrameRate => v.fps_label(),
+                                            _ => v.codec_label.clone(),
+                                        })
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| "-".into());
+                                    let mut resp = ui
+                                        .add(
+                                            egui::Label::new(RichText::new(label).monospace())
+                                                .truncate()
+                                                .sense(Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if let Some(video) = video.as_deref() {
+                                        resp = resp.on_hover_text(video.describe());
+                                    }
                                     let resp = self.attach_row_context_menu(resp, row_idx, ctx);
                                     if resp.clicked_by(egui::PointerButton::Primary) {
                                         clicked_to_load = true;

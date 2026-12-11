@@ -67,6 +67,8 @@ mod kittest_ops;
 mod licenses;
 mod list_ops;
 pub(crate) mod os_paste_key;
+mod list_poster_ops;
+mod video_audio_ops;
 mod list_preview_ops;
 mod list_seek_ops;
 mod list_state_ops;
@@ -803,6 +805,13 @@ pub struct WavesPreviewer {
     list_art_texture_order: VecDeque<PathBuf>,
     list_art_texture_sizes: HashMap<PathBuf, usize>,
     list_art_texture_bytes: usize,
+    /// The larger first frame a video row shows on hover (`list_poster_ops`).
+    list_hover_poster: list_poster_ops::HoverPosterState,
+    /// A running "Extract Audio" over video rows (`video_audio_ops`).
+    video_audio_extract: Option<video_audio_ops::VideoAudioExtractJob>,
+    /// A video whose audio is to be copied into a virtual row once its
+    /// editor tab has decoded it.
+    pending_video_audio_copy: Option<PathBuf>,
     /// Background "does this path exist" service. On a network share a
     /// single `stat` can block for the SMB timeout, so the UI thread takes
     /// none of them: it reads this cache and a worker does the syscalls.
@@ -2343,6 +2352,7 @@ impl WavesPreviewer {
             marker_fracs: Vec::new(),
             loop_frac: None,
             object_audio: None,
+            video: None,
             decode_error: None,
         }
     }

@@ -3740,6 +3740,11 @@ impl crate::app::WavesPreviewer {
         let mut video_request: Option<(f64, bool)> = None;
         let mut pending_viewport_hint: Option<crate::app::editor_viewport::EditorViewportHint> =
             None;
+        // A video tab's way out of read-only: its audio, copied to a new item.
+        let video_audio_copy_offered = self.tabs[tab_idx].read_only
+            && !self.tabs[tab_idx].loading
+            && self.video_audio_extractable(&self.tabs[tab_idx].path);
+        let mut copy_video_audio = false;
         ui.horizontal(|ui| {
             let tab = &self.tabs[tab_idx];
             let base = if self.is_virtual_path(&tab.path) {
@@ -3769,9 +3774,21 @@ impl crate::app::WavesPreviewer {
                     )
                 } else if tab.audio_track_absent {
                     "This is a video file with no audio track. It remains playable and seekable on a silent timeline, but NeoWaves has no video encoder — so it cannot be edited or written back out.".to_string()
-                } else {
+                } else if crate::media_kind::is_video_path(&tab.path) {
                     "This is a video file. Its audio track plays, measures and previews like any other source, but NeoWaves has no video encoder — so it cannot be edited or written back out.".to_string()
+                } else {
+                    "This is object audio: its tracks are beds and objects whose positions live in metadata. The samples stay as they are; change the scene in the Spatial view and write it out as an ADM BWF.".to_string()
                 });
+                if video_audio_copy_offered
+                    && ui
+                        .small_button("Edit Audio as New Item")
+                        .on_hover_text(
+                            "Copy this video's audio into a new item you can edit. The video is not changed, and the copy's editor still shows the picture.",
+                        )
+                        .clicked()
+                {
+                    copy_video_audio = true;
+                }
             }
             if tab.uses_silent_video_timeline() {
                 ui.add(
@@ -9373,8 +9390,11 @@ impl crate::app::WavesPreviewer {
                     // video (they are read-only, so no edit can shift one
                     // against the other — see `EditorTab::read_only`), so
                     // converting the playhead to seconds is the whole of it.
+                    // An audio copy of part of a video shows the part it
+                    // came from: its timeline starts `video_offset_secs` in.
                     let video_secs = playhead_display_now as f64
-                        / Self::editor_display_sample_rate_for_tab(tab, out_sr).max(1) as f64;
+                        / Self::editor_display_sample_rate_for_tab(tab, out_sr).max(1) as f64
+                        + tab.video_offset_secs;
                     // The object bed's newest frames end at the playhead.
                     let (meter_audio, meter_pos) = match (preview_audio.as_deref(), object_bed_meter.as_deref()) {
                         (Some(audio), _) => (Some(audio), pos_audio_now),
@@ -9589,6 +9609,13 @@ impl crate::app::WavesPreviewer {
         }
         if let Some((secs, playing)) = video_request {
             self.request_video_frame_for_tab(tab_idx, secs, playing);
+        }
+        if copy_video_audio && self.add_tab_audio_as_virtual(tab_idx).is_some() {
+            self.push_toast(
+                crate::app::types::ToastSeverity::Info,
+                "Copied the video's audio to a new item. Edit it; the video stays as it is."
+                    .to_string(),
+            );
         }
         if let Some(hint) = pending_viewport_hint {
             self.ensure_editor_viewport_for_tab(tab_idx, hint);

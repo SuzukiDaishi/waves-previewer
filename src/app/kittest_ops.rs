@@ -3802,6 +3802,7 @@ impl super::WavesPreviewer {
             marker_fracs: Vec::new(),
             loop_frac: None,
             object_audio: None,
+            video: None,
             decode_error: None,
         });
         meta.marker_fracs = marker_fracs;

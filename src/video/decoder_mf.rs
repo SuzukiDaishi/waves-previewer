@@ -206,6 +206,7 @@ impl MediaFoundationDecoder {
             rotation: Rotation::None,
             duration_secs: 0.0,
             nominal_fps: 0.0,
+            frame_rate: None,
             codec_label: "video".to_string(),
             codec: VideoCodec::Unknown,
         };
@@ -358,6 +359,7 @@ impl MediaFoundationDecoder {
     pub fn adopt_container_info(&mut self, container: &VideoStreamInfo) {
         self.info.duration_secs = container.duration_secs;
         self.info.nominal_fps = container.nominal_fps;
+        self.info.frame_rate = container.frame_rate;
         self.info.codec_label = container.codec_label.clone();
         self.info.codec = container.codec;
     }

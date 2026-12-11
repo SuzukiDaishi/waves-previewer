@@ -401,6 +401,9 @@ impl WavesPreviewer {
             "note" => 220.0,
             "status" => 110.0,
             "tags" => 160.0,
+            "video_resolution" => 90.0,
+            "frame_rate" => 56.0,
+            "video_codec" => 90.0,
             _ => 100.0,
         }
     }
@@ -499,6 +502,10 @@ impl WavesPreviewer {
                 C::Status => Some(("Status", SortKey::Status, true)),
                 C::Tags => Some(("Tags", SortKey::Tags, true)),
                 C::Note => Some(("Note", SortKey::Note, true)),
+                // Descending first: the largest picture on top.
+                C::VideoResolution => Some(("Resolution", SortKey::VideoResolution, false)),
+                C::FrameRate => Some(("FPS", SortKey::FrameRate, false)),
+                C::VideoCodec => Some(("Video", SortKey::VideoCodec, true)),
                 _ => None,
             };
             if let Some((label, key, asc)) = sortable {

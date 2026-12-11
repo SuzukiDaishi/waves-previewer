@@ -431,6 +431,10 @@ impl WavesPreviewer {
             }));
         }
         trace_stage!("video play start", self.tick_pending_video_play_start(ctx));
+        // At most one picture a frame, and the user is looking at its tooltip.
+        trace_stage!("list hover poster", self.drain_list_hover_poster(ctx));
+        trace_stage!("extract video audio", self.drain_extract_video_audio());
+        trace_stage!("video audio copy", self.tick_pending_video_audio_copy());
         trace_stage!("export results", self.drain_export_results(ctx));
         deferrable!(trace_stage!("loudness recalc results", {
             self.drain_lufs_recalc_results()

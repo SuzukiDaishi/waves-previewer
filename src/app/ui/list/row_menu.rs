@@ -287,6 +287,49 @@ impl WavesPreviewer {
                 }
             }
         });
+        // A video stays read-only, but its sound can leave: as a new audio
+        // file, or as a virtual row to edit (`video_audio_ops`).
+        if selection.extractable_video > 0 {
+            let extracting = self.video_audio_extract.is_some();
+            ui.menu_button("Extract Audio", |ui| {
+                for (label, ext) in [
+                    ("To WAV", "wav"),
+                    ("To FLAC", "flac"),
+                    ("To AIFF", "aiff"),
+                    ("To MP3", "mp3"),
+                    ("To OGG", "ogg"),
+                ] {
+                    let missing_encoder = crate::wave::export_format_unavailable_reason(ext);
+                    let enabled = !extracting && missing_encoder.is_none();
+                    let button = ui.add_enabled(enabled, egui::Button::new(label));
+                    let button = match missing_encoder {
+                        Some(reason) => button.on_disabled_hover_text(reason),
+                        None => button.on_disabled_hover_text("An extraction is already running."),
+                    };
+                    if button.clicked() {
+                        let targets = self.selected_paths();
+                        self.spawn_extract_video_audio(targets, ext);
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text(
+                "Write each video's audio to a new file beside it (or into the export folder). The video is not changed.",
+            );
+            if ui
+                .button("Edit Audio as New Item")
+                .on_hover_text(
+                    "Copy the video's audio into a new item you can edit. Its editor still shows the picture.",
+                )
+                .clicked()
+            {
+                if let Some(path) = selection.first_extractable_video.clone() {
+                    self.request_video_audio_copy(&path);
+                }
+                ui.close();
+            }
+        }
         if ui
             .add_enabled(has_selection, egui::Button::new("Remove from List"))
             .clicked()
