@@ -22,11 +22,15 @@
 pub mod annexb;
 pub mod container;
 pub mod frame;
+pub mod h264_sps;
 pub mod mux_mov;
 pub mod timecode;
 
 #[cfg(feature = "video")]
 mod decoder_openh264;
+
+#[cfg(feature = "video")]
+mod ts_source;
 
 #[cfg(windows)]
 mod decoder_mf;
@@ -212,14 +216,20 @@ fn classify_open_error(err: &anyhow::Error) -> VideoOpenError {
     }
 }
 
-/// A transport stream's picture as its timestamps describe it, and where its
-/// first frame sits on the row's timeline (negative when the picture starts
-/// before the audio).
+/// A transport stream's picture as its timestamps and its sequence parameter
+/// set describe it, and where its first frame sits on the row's timeline
+/// (negative when the picture starts before the audio).
 ///
-/// The size is a 16:9 placeholder: a transport stream says nothing about it
-/// short of the codec's own headers, and the decoder reports the real one
-/// when it opens.
+/// The size comes from the first SPS in the head of the stream; without one
+/// (HEVC, or a head too damaged to read) it is a 16:9 placeholder, and a
+/// decoder that opens reports the real one.
 fn ts_stream_info(path: &Path) -> Result<(VideoStreamInfo, f64), VideoOpenError> {
+    ts_stream_info_with_probe(path).map(|(info, start, _)| (info, start))
+}
+
+fn ts_stream_info_with_probe(
+    path: &Path,
+) -> Result<(VideoStreamInfo, f64, crate::mpegts::TsProbe), VideoOpenError> {
     use crate::mpegts::{StreamKind, TsProbe, PTS_CLOCK_HZ};
     let probe = TsProbe::open(path).map_err(|err| VideoOpenError::Failed(format!("{err:#}")))?;
     let video = probe.first_video().ok_or(VideoOpenError::NoVideoTrack)?;
@@ -241,11 +251,18 @@ fn ts_stream_info(path: &Path) -> Result<(VideoStreamInfo, f64), VideoOpenError>
         .span_secs()
         .map(|span| (start_secs + span).max(0.0))
         .unwrap_or(0.0);
+    let sps = (codec == VideoCodec::H264)
+        .then(|| h264_sps::first_sps_in_annexb(&video.head_payload))
+        .flatten();
+    let (coded, display) = match sps {
+        Some(sps) => ((sps.width, sps.height), sps.display_size()),
+        None => ((16, 9), (16, 9)),
+    };
     let info = VideoStreamInfo {
-        coded_width: 16,
-        coded_height: 9,
-        display_width: 16,
-        display_height: 9,
+        coded_width: coded.0,
+        coded_height: coded.1,
+        display_width: display.0,
+        display_height: display.1,
         rotation: Rotation::None,
         duration_secs,
         nominal_fps,
@@ -256,29 +273,90 @@ fn ts_stream_info(path: &Path) -> Result<(VideoStreamInfo, f64), VideoOpenError>
         codec_label: video.kind.label().to_string(),
         codec,
     };
-    Ok((info, start_secs))
+    Ok((info, start_secs, probe))
 }
 
-/// A transport stream's decoder: Media Foundation reads `.mts` / `.m2ts`
-/// itself, so only the timing comes from [`crate::mpegts`].
-fn open_ts_decoder(path: &Path) -> Result<Box<dyn VideoDecoder>, VideoOpenError> {
-    let (info, picture_start_secs) = ts_stream_info(path)?;
+/// A transport stream's H.264 picture through the bundled decoder, from an
+/// index of the whole file (or of its head, for a poster frame).
+///
+/// OpenH264 codes frames only, so an interlaced stream (AVCHD's 1080i) is
+/// refused by name rather than shown as garbage.
+#[cfg(feature = "video")]
+fn open_ts_openh264(
+    path: &Path,
+    info: VideoStreamInfo,
+    probe: &crate::mpegts::TsProbe,
+    head_only: bool,
+) -> Result<Box<dyn VideoDecoder>, VideoOpenError> {
+    if info.codec != VideoCodec::H264 {
+        return Err(VideoOpenError::UnsupportedCodec(info.codec_label));
+    }
+    let failed = |err: anyhow::Error| VideoOpenError::Failed(format!("{err:#}"));
+    let zero = crate::audio_mpegts::timeline_zero_pts(probe)
+        .or_else(|| probe.first_video().and_then(|video| video.first_pts))
+        .ok_or_else(|| VideoOpenError::Failed("video stream has no timestamps".to_string()))?;
+    let index = if head_only {
+        std::sync::Arc::new(
+            ts_source::TsVideoIndex::build(
+                path,
+                probe,
+                zero,
+                Some(ts_source::HEAD_INDEX_BYTES),
+                None,
+            )
+            .map_err(failed)?,
+        )
+    } else {
+        ts_source::index_for(path, probe, zero).map_err(failed)?
+    };
+    if index.sps.is_some_and(|sps| !sps.progressive) {
+        return Err(VideoOpenError::UnsupportedCodec(
+            "interlaced H.264 (preview needs Windows)".to_string(),
+        ));
+    }
+    let source = decoder_openh264::TsH264Source::open(path, index, info).map_err(failed)?;
+    decoder_openh264::OpenH264Decoder::open_source(Box::new(source))
+        .map(|decoder| Box::new(decoder) as Box<dyn VideoDecoder>)
+        .map_err(failed)
+}
+
+/// A transport stream's decoder. On Windows Media Foundation reads `.mts` /
+/// `.m2ts` itself, so only the timing comes from [`crate::mpegts`]; anywhere
+/// it cannot, an H.264 stream goes through the bundled decoder.
+fn open_ts_decoder(path: &Path, head_only: bool) -> Result<Box<dyn VideoDecoder>, VideoOpenError> {
+    let (info, picture_start_secs, probe) = ts_stream_info_with_probe(path)?;
     #[cfg(windows)]
     {
         let failed = |err: anyhow::Error| VideoOpenError::Failed(format!("{err:#}"));
-        let mut decoder =
-            decoder_mf::MediaFoundationDecoder::open(path, Rotation::None).map_err(failed)?;
-        decoder.adopt_container_info(&info);
-        decoder.align_to_timeline(picture_start_secs).map_err(failed)?;
-        Ok(Box::new(decoder))
+        let opened = decoder_mf::MediaFoundationDecoder::open(path, Rotation::None)
+            .and_then(|mut decoder| {
+                decoder.adopt_container_info(&info);
+                decoder.align_to_timeline(picture_start_secs)?;
+                Ok(decoder)
+            });
+        match opened {
+            Ok(decoder) => return Ok(Box::new(decoder)),
+            Err(err) => {
+                if !(cfg!(feature = "video") && info.codec == VideoCodec::H264) {
+                    return Err(failed(err));
+                }
+                eprintln!(
+                    "video: Media Foundation could not open {}: {err:#}",
+                    path.display()
+                );
+            }
+        }
     }
-    #[cfg(not(windows))]
+    let _ = picture_start_secs;
+    #[cfg(feature = "video")]
     {
-        // The OpenH264 path needs a sample index, which this demuxer does
-        // not build; the audio still plays.
-        let _ = (info, picture_start_secs);
+        open_ts_openh264(path, info, &probe, head_only)
+    }
+    #[cfg(not(feature = "video"))]
+    {
+        let _ = (info, probe, head_only);
         Err(VideoOpenError::UnsupportedCodec(
-            "MPEG-TS video preview is Windows-only".to_string(),
+            "video preview disabled in this build".to_string(),
         ))
     }
 }
@@ -286,7 +364,7 @@ fn open_ts_decoder(path: &Path) -> Result<Box<dyn VideoDecoder>, VideoOpenError>
 /// Open a decoder for `path`, preferring the OS decoder where there is one.
 pub fn open_video_decoder(path: &Path) -> Result<Box<dyn VideoDecoder>, VideoOpenError> {
     if crate::mpegts::is_mpegts_path(path) {
-        return open_ts_decoder(path);
+        return open_ts_decoder(path, false);
     }
     // The container is parsed first either way: it is the only source of the
     // duration, frame rate and codec name the UI shows, and on the OpenH264
@@ -353,7 +431,13 @@ pub fn open_video_decoder(path: &Path) -> Result<Box<dyn VideoDecoder>, VideoOpe
 /// Opens a decoder, takes one frame and closes it again — nothing is kept
 /// alive, because this runs across a folder's worth of files.
 pub fn decode_poster_frame(path: &Path, max_dim: u32) -> Option<VideoFrame> {
-    let mut decoder = open_video_decoder(path).ok()?;
+    // A transport stream has no sample table; indexing it whole for one
+    // picture would read every file of a folder of camcorder clips end to end.
+    let mut decoder = if crate::mpegts::is_mpegts_path(path) {
+        open_ts_decoder(path, true).ok()?
+    } else {
+        open_video_decoder(path).ok()?
+    };
     let cancel = AtomicBool::new(false);
     decoder.seek(0.0, usize::MAX).ok()?;
     decoder
@@ -521,7 +605,7 @@ mod tests {
 
 /// Transport streams through Media Foundation, against the fixtures in
 /// `test_samples/video`.
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, feature = "video")))]
 mod mpegts_tests {
     use super::*;
     use std::path::PathBuf;
@@ -591,15 +675,79 @@ mod mpegts_tests {
         assert!(0.3 - frame.pts_secs < 1.0e-6, "{}", frame.pts_secs);
     }
 
+    /// Mean brightness of a picture.
+    fn mean_level(image: &egui::ColorImage) -> f64 {
+        let sum: f64 = image
+            .pixels
+            .iter()
+            .map(|p| (p.r() as f64 + p.g() as f64 + p.b() as f64) / 3.0)
+            .sum();
+        sum / image.pixels.len().max(1) as f64
+    }
+
+    #[test]
+    fn a_b_frame_stream_plays_through_every_picture_in_order() {
+        // Both fixtures are x264 with B-frames. The sync picture changes at
+        // every whole second, so the picture that differs most from the one
+        // before it within the first 40 is the one at exactly 1.0 s. Feeding
+        // B-frames through a flushing decoder broke its reference lists ten
+        // pictures in; tagging pictures by the sample fed put them out of
+        // order.
+        for name in ["video_sync_6s_30fps.mp4", "mts_sync_ac3_6s.mts"] {
+            let mut decoder = open_video_decoder(&fixture(name)).expect("decoder");
+            let cancel = AtomicBool::new(false);
+            decoder.seek(-1.0, usize::MAX).expect("seek");
+            let mut frames = Vec::new();
+            while let Some(frame) = decoder.next_frame((64, 36), &cancel).expect(name) {
+                frames.push((frame.pts_secs, mean_level(&frame.image)));
+            }
+            assert!(frames.len() >= 178, "{name}: {} pictures", frames.len());
+            assert!(
+                frames.windows(2).all(|w| w[1].0 > w[0].0),
+                "{name}: times must rise"
+            );
+            let jump = frames[1..40]
+                .iter()
+                .zip(&frames[..39])
+                .max_by(|a, b| {
+                    let da = (a.0 .1 - a.1 .1).abs();
+                    let db = (b.0 .1 - b.1 .1).abs();
+                    da.total_cmp(&db)
+                })
+                .map(|(after, _)| after.0)
+                .expect("jump");
+            let movie_second = if name.ends_with(".mts") { 1.0 - 0.295 } else { 1.0 };
+            assert!(
+                (jump - movie_second).abs() < 1.0e-3,
+                "{name}: the picture changes at {jump}, not {movie_second}"
+            );
+        }
+    }
+
     #[test]
     fn an_avchd_1440_wide_picture_is_shown_at_16_9() {
         // Stored 1440 wide with 4:3 pixels. Media Foundation may hand over
         // the stored frames or stretch them itself; either way the picture
         // is shown at 16:9, never stretched twice.
-        let decoder = open_video_decoder(&fixture("mts_1440x1080i.mts")).expect("decoder");
-        assert!(matches!(decoder.info().coded_width, 1440 | 1920));
-        let aspect = decoder.info().aspect();
-        assert!((aspect - 16.0 / 9.0).abs() < 0.01, "{aspect}");
+        let path = fixture("mts_1440x1080i.mts");
+        // The probe reads the size and pixel aspect from the stream's SPS.
+        let info = probe_video_stream(&path).expect("probe");
+        assert_eq!((info.coded_width, info.coded_height), (1440, 1080));
+        assert_eq!((info.display_width, info.display_height), (1920, 1080));
+        #[cfg(windows)]
+        {
+            let decoder = open_video_decoder(&path).expect("decoder");
+            assert!(matches!(decoder.info().coded_width, 1440 | 1920));
+            let aspect = decoder.info().aspect();
+            assert!((aspect - 16.0 / 9.0).abs() < 0.01, "{aspect}");
+        }
+        // OpenH264 codes frames only: the fields of 1080i are refused by
+        // name instead of being shown as garbage.
+        #[cfg(not(windows))]
+        assert!(matches!(
+            open_video_decoder(&path),
+            Err(VideoOpenError::UnsupportedCodec(label)) if label.contains("interlaced")
+        ));
     }
 
     #[test]

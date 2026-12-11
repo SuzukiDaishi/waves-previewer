@@ -196,21 +196,42 @@ pub struct PacketReader<R> {
     pub skipped_bytes: u64,
     /// Times sync was lost after it had been found.
     pub resyncs: u32,
+    /// Source offset of `buf[0]`, counted from where the source was when the
+    /// reader was made.
+    base: u64,
+    /// Source offset of the last packet returned (its 4-byte prefix
+    /// included, for 192-byte packets).
+    last_offset: u64,
 }
 
 impl<R: Read> PacketReader<R> {
     pub fn new(src: R, format: PacketFormat) -> Self {
+        Self::with_capacity(src, format, READ_CHUNK)
+    }
+
+    /// A reader with a smaller buffer, for reading one PES packet out of a
+    /// few kilobytes already in memory. Never less than two packets: sync is
+    /// confirmed against the next one.
+    pub fn with_capacity(src: R, format: PacketFormat, capacity: usize) -> Self {
         Self {
             src,
             format,
-            buf: vec![0; READ_CHUNK],
+            buf: vec![0; capacity.max(2 * format.packet_len())],
             start: 0,
             end: 0,
             eof: false,
             synced: false,
             skipped_bytes: 0,
             resyncs: 0,
+            base: 0,
+            last_offset: 0,
         }
+    }
+
+    /// Where the packet `next_packet` last returned starts in the source,
+    /// counted from where the source was when the reader was made.
+    pub fn last_packet_offset(&self) -> u64 {
+        self.last_offset
     }
 
     /// Make at least `need` unread bytes available; false at end of input.
@@ -219,6 +240,7 @@ impl<R: Read> PacketReader<R> {
             return Ok(true);
         }
         if self.start > 0 {
+            self.base += self.start as u64;
             self.buf.copy_within(self.start..self.end, 0);
             self.end -= self.start;
             self.start = 0;
@@ -266,6 +288,7 @@ impl<R: Read> PacketReader<R> {
             self.skipped_bytes = self.skipped_bytes.saturating_add(1);
         }
         let at = self.start + offset;
+        self.last_offset = self.base + self.start as u64;
         self.start += len;
         Ok(Some(parse_packet(&self.buf[at..at + TS_PACKET_LEN])))
     }

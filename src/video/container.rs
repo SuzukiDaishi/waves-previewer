@@ -114,6 +114,38 @@ pub struct SampleIndex {
 }
 
 impl SampleIndex {
+    /// Build an index from samples whose ids are dense and 1-based in decode
+    /// order, in any order. A track with no sync sample gets its first
+    /// presentation position as one, so at least the start decodes.
+    pub fn from_decode_order(mut entries: Vec<SampleEntry>, timescale: u32) -> Self {
+        // Presentation order. `sort_by_key` is stable, so samples sharing a
+        // timestamp keep decode order between them.
+        entries.sort_by_key(|e| e.pts);
+        let mut sync_positions: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, e)| e.is_sync.then_some(pos))
+            .collect();
+        if sync_positions.is_empty() {
+            sync_positions.push(0);
+        }
+        let mut position_of_id = vec![0u32; entries.len()];
+        for (pos, entry) in entries.iter().enumerate() {
+            if let Some(slot) = (entry.id as usize)
+                .checked_sub(1)
+                .and_then(|i| position_of_id.get_mut(i))
+            {
+                *slot = pos as u32;
+            }
+        }
+        SampleIndex {
+            entries,
+            sync_positions,
+            position_of_id,
+            timescale,
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -461,41 +493,14 @@ fn build_sample_index(track: &mp4::Mp4Track) -> Result<SampleIndex> {
     }
 
     let shift = edit_list_media_time(track);
-    let mut entries: Vec<SampleEntry> = (0..total)
+    let entries: Vec<SampleEntry> = (0..total)
         .map(|i| SampleEntry {
             id: i as u32 + 1,
             pts: dts[i] + ctts[i] - shift,
             is_sync: is_sync[i],
         })
         .collect();
-    // Presentation order. `sort_by_key` is stable, so samples sharing a
-    // timestamp keep decode order between them.
-    entries.sort_by_key(|e| e.pts);
-
-    let sync_positions: Vec<usize> = entries
-        .iter()
-        .enumerate()
-        .filter_map(|(pos, e)| e.is_sync.then_some(pos))
-        .collect();
-    let sync_positions = if sync_positions.is_empty() {
-        vec![0]
-    } else {
-        sync_positions
-    };
-
-    let mut position_of_id = vec![0u32; total];
-    for (pos, entry) in entries.iter().enumerate() {
-        if let Some(slot) = position_of_id.get_mut(entry.id as usize - 1) {
-            *slot = pos as u32;
-        }
-    }
-
-    Ok(SampleIndex {
-        entries,
-        sync_positions,
-        position_of_id,
-        timescale,
-    })
+    Ok(SampleIndex::from_decode_order(entries, timescale))
 }
 
 #[cfg(test)]

@@ -58,7 +58,7 @@ Media Foundation、`src/audio_mf.rs`）。借りられる環境では mp4 / m4a 
 | OGG (Vorbis) | symphonia (`ogg`/`vorbis`) | vorbis_rs quality-VBR | ステレオまで |
 | MP4 / MOV / M4V / 3GP / 3G2 (音声) | AAC は OS デコーダー / それ以外は symphonia | **非対応 (読み込み専用)** | ALAC / QuickTime PCM は symphonia。OS デコーダーの無い環境の AAC のみ `AAC UNSUPPORTED`＋無音タイムライン |
 | MP4 / MOV / M4V / 3GP / 3G2 (映像) | ProRes 422/4444: 全 OS で内蔵 (`oxideav-prores`) / Windows: Media Foundation / `video` feature: openh264 (H.264 のみ) | 非対応 | プレビュー専用 (Mini Meter・ポップアウトビューア・リストのサムネイル・Multi Edits の映像トラック) |
-| MTS / M2TS (映像) | Windows: Media Foundation のみ | 非対応 | 音声 (AC-3 / LPCM) は全 OS で再生。映像は Windows 以外では `no preview` |
+| MTS / M2TS (映像) | Windows: Media Foundation / `video` feature: openh264 (プログレッシブの H.264 のみ。Windows では Media Foundation が開けなかったときの代わり) | 非対応 | 音声 (AC-3 / LPCM) は全 OS で再生。openh264 の経路は開くときにファイル全体を一度読んで索引を作る (`video/ts_source.rs`、パスごとに 4 件までキャッシュ)。サムネイルは先頭 32 MB だけを読む。インターレース (AVCHD の 1080i) と HEVC は Windows 以外では `no preview`。解像度とピクセルアスペクトは SPS から読む |
 
 ### 1.1 WAV 読み込みの受理範囲
 
