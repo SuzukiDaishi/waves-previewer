@@ -5,10 +5,13 @@
 //! to write it back. What can leave is its audio track, which decodes like any
 //! other audio. Extraction writes new files next to the source (or into the
 //! export folder) and never touches the source; the copy keeps the trim chain
-//! back to the video, so its editor still shows the picture.
+//! back to the video, so its editor still shows the picture, and once edited
+//! it can go back *with* the picture: a new QuickTime movie with the video's
+//! picture copied byte for byte and the edited sound as PCM
+//! (`video::mux_mov`).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
@@ -49,17 +52,93 @@ fn extract_destination(task: &ExtractTask) -> Option<PathBuf> {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("audio");
+    free_destination(&task.dst_dir, stem, &task.ext, task.conflict)
+}
+
+/// `<dir>/<stem>.<ext>` if free, else what `conflict` says: the same name,
+/// `None` (skip), or the next free `<stem> (n).<ext>`. Blocking; worker only.
+fn free_destination(dir: &Path, stem: &str, ext: &str, conflict: ConflictPolicy) -> Option<PathBuf> {
     let stem = crate::app::helpers::sanitize_filename_component(stem);
-    let first = task.dst_dir.join(format!("{stem}.{}", task.ext));
+    let first = dir.join(format!("{stem}.{ext}"));
     if !first.exists() {
         return Some(first);
     }
-    match task.conflict {
+    match conflict {
         ConflictPolicy::Overwrite => Some(first),
         ConflictPolicy::Skip => None,
         ConflictPolicy::Rename => (1..10_000)
-            .map(|n| task.dst_dir.join(format!("{stem} ({n}).{}", task.ext)))
+            .map(|n| dir.join(format!("{stem} ({n}).{ext}")))
             .find(|candidate| !candidate.exists()),
+    }
+}
+
+/// A running "save the audio into a copy of the video".
+pub(super) struct VideoRemuxJob {
+    pub rx: Receiver<Result<Option<PathBuf>, String>>,
+    pub written: Arc<AtomicU64>,
+    /// Set by the worker once it has measured the source; 0 until then.
+    pub total: Arc<AtomicU64>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// What can go into a video copy from an editor tab, decided on the UI side.
+struct RemuxTask {
+    video: PathBuf,
+    dst_dir: PathBuf,
+    conflict: ConflictPolicy,
+    channels: Arc<Vec<Vec<f32>>>,
+    buffer_sr: u32,
+    format: crate::video::mux_mov::PcmFormat,
+    channel_mask: u32,
+    start_secs: f64,
+}
+
+/// Write the movie through a hidden temp file beside the destination, then
+/// rename it into place: a cancelled or failed write leaves nothing that
+/// looks finished. Blocking; worker only.
+fn remux_one(
+    task: &RemuxTask,
+    cancel: &AtomicBool,
+    written: &AtomicU64,
+    total: &AtomicU64,
+) -> Result<Option<PathBuf>, String> {
+    let stem = task
+        .video
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("video");
+    std::fs::create_dir_all(&task.dst_dir).map_err(|err| format!("{err}"))?;
+    let Some(dst) = free_destination(&task.dst_dir, &format!("{stem}_audio"), "mov", task.conflict)
+    else {
+        return Ok(None);
+    };
+    if dst == task.video {
+        return Err("the copy would replace the source video".to_string());
+    }
+    let tmp = task.dst_dir.join(format!(
+        ".{}.remux-{}.mov",
+        crate::app::helpers::sanitize_filename_component(stem),
+        std::process::id()
+    ));
+    crate::app::watch::note_self_write(&tmp);
+    crate::app::watch::note_self_write(&dst);
+    let audio = crate::video::mux_mov::PcmAudio {
+        channels: &task.channels,
+        sample_rate: task.buffer_sr,
+        format: task.format,
+        channel_mask: task.channel_mask,
+        start_secs: task.start_secs,
+    };
+    let src_len = std::fs::metadata(&task.video).map(|m| m.len()).unwrap_or(0);
+    total.store(crate::video::mux_mov::plan_bytes(src_len, &audio), Ordering::Relaxed);
+    let result = crate::video::mux_mov::remux_with_pcm(&task.video, &tmp, &audio, cancel, written)
+        .and_then(|_| std::fs::rename(&tmp, &dst).map_err(anyhow::Error::from));
+    match result {
+        Ok(()) => Ok(Some(dst)),
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(format!("{err:#}"))
+        }
     }
 }
 
@@ -296,6 +375,188 @@ impl super::WavesPreviewer {
                 Some(super::types::PendingListLoadTargetKind::Select),
                 true,
             );
+        }
+    }
+
+    /// The video an editor tab's sound can be saved into, and why not when
+    /// it cannot: `Ok((video, offset))`. Only an audio copy of a video
+    /// qualifies -- the video's own tab holds the sound already in it -- and
+    /// only an MP4 or QuickTime source, whose tracks can be copied as they are.
+    pub(super) fn video_remux_target(&self, tab_idx: usize) -> Result<(PathBuf, f64), String> {
+        let tab = self
+            .tabs
+            .get(tab_idx)
+            .ok_or_else(|| "no editor tab".to_string())?;
+        let video = tab
+            .video_source
+            .clone()
+            .ok_or_else(|| "this tab's sound did not come from a video".to_string())?;
+        if crate::media_kind::is_video_path(&tab.path) {
+            return Err(
+                "this is the video itself: edit its audio as a new item first".to_string(),
+            );
+        }
+        if crate::mpegts::is_mpegts_path(&video) {
+            return Err(
+                "a transport stream (.mts / .m2ts) cannot be rewritten; extract its audio instead"
+                    .to_string(),
+            );
+        }
+        if tab.loading || tab.ch_samples_arc.is_empty() {
+            return Err("the sound is still loading".to_string());
+        }
+        Ok((video, tab.video_offset_secs))
+    }
+
+    /// Write the tab's sound, as it is now (unsaved edits included), into a
+    /// new `<video>_audio.mov` beside the video (or in the export folder).
+    pub(super) fn spawn_video_remux(
+        &mut self,
+        tab_idx: usize,
+        format: crate::video::mux_mov::PcmFormat,
+    ) {
+        if self.video_remux.is_some() {
+            self.push_toast(
+                ToastSeverity::Info,
+                "A video copy is already being written.".to_string(),
+            );
+            return;
+        }
+        let (video, start_secs) = match self.video_remux_target(tab_idx) {
+            Ok(target) => target,
+            Err(why) => {
+                self.push_toast(ToastSeverity::Warning, format!("Cannot save into a video: {why}."));
+                return;
+            }
+        };
+        let tab = &self.tabs[tab_idx];
+        let channels = tab.ch_samples_arc.clone();
+        let buffer_sr = tab.buffer_sample_rate.max(1);
+        let channel_mask = if channels.len() > 2 {
+            self.channel_layout_for(&tab.path, channels.len())
+                .and_then(|layout| crate::audio_channels::mask_for_layout(&layout))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let Some(dst_dir) = self
+            .export_cfg
+            .dest_folder
+            .clone()
+            .or_else(|| video.parent().map(Path::to_path_buf))
+        else {
+            return;
+        };
+        let task = RemuxTask {
+            video: video.clone(),
+            dst_dir,
+            conflict: self.export_cfg.conflict,
+            channels,
+            buffer_sr,
+            format,
+            channel_mask,
+            start_secs,
+        };
+        let written = Arc::new(AtomicU64::new(0));
+        let total = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_written = written.clone();
+        let worker_total = total.clone();
+        let worker_cancel = cancel.clone();
+        let spawned = std::thread::Builder::new()
+            .name("neowaves-video-remux".to_string())
+            .spawn(move || {
+                crate::app::threading::lower_current_thread_priority();
+                let result = remux_one(&task, &worker_cancel, &worker_written, &worker_total);
+                let _ = tx.send(result);
+                crate::ui_wake::wake_ui();
+            });
+        if spawned.is_err() {
+            self.push_toast(
+                ToastSeverity::Error,
+                "Could not start writing the video copy.".to_string(),
+            );
+            return;
+        }
+        self.debug_log(format!(
+            "video remux: {} with {} sound",
+            video.display(),
+            format.label()
+        ));
+        self.video_remux = Some(VideoRemuxJob {
+            rx,
+            written,
+            total,
+            cancel,
+        });
+    }
+
+    pub(super) fn cancel_video_remux(&mut self) {
+        if let Some(job) = &self.video_remux {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// `0..=1` of a running remux, for the status bar.
+    pub(super) fn video_remux_progress(&self) -> Option<f32> {
+        self.video_remux.as_ref().map(|job| {
+            let total = job.total.load(Ordering::Relaxed).max(1);
+            (job.written.load(Ordering::Relaxed) as f64 / total as f64).clamp(0.0, 1.0) as f32
+        })
+    }
+
+    pub(super) fn drain_video_remux(&mut self) {
+        let Some(job) = &self.video_remux else {
+            return;
+        };
+        let cancelled = job.cancel.load(Ordering::Relaxed);
+        let result = match poll_job(&job.rx) {
+            JobPoll::Waiting => return,
+            JobPoll::Ready(result) => result,
+            JobPoll::Gone => {
+                self.video_remux = None;
+                self.push_toast(
+                    ToastSeverity::Error,
+                    "Writing the video copy stopped without finishing.".to_string(),
+                );
+                self.debug_log("video remux: worker stopped without a result".to_string());
+                return;
+            }
+        };
+        self.video_remux = None;
+        match result {
+            Ok(Some(dst)) => {
+                self.push_toast(
+                    ToastSeverity::Info,
+                    format!(
+                        "Saved the sound into {}",
+                        dst.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    ),
+                );
+                self.start_explicit_file_load(
+                    vec![dst],
+                    false,
+                    Some(super::types::PendingListLoadTargetKind::Select),
+                    true,
+                );
+            }
+            Ok(None) => self.push_toast(
+                ToastSeverity::Info,
+                "A file of that name exists and the export settings say to skip it.".to_string(),
+            ),
+            Err(_) if cancelled => {
+                self.push_toast(ToastSeverity::Info, "Video copy cancelled.".to_string())
+            }
+            Err(why) => {
+                self.debug_log(format!("video remux failed: {why}"));
+                self.push_toast(
+                    ToastSeverity::Error,
+                    format!("Could not write the video copy: {why}"),
+                );
+            }
         }
     }
 

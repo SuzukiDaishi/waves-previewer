@@ -269,6 +269,7 @@ impl WavesPreviewer {
             list_hover_poster: Default::default(),
             video_audio_extract: None,
             pending_video_audio_copy: None,
+            video_remux: None,
             path_status: crate::app::path_status::PathStatusService::new(),
             search_highlight_cache: None,
             overlay_bins_cache: Default::default(),

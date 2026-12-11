@@ -22,6 +22,7 @@
 pub mod annexb;
 pub mod container;
 pub mod frame;
+pub mod mux_mov;
 pub mod timecode;
 
 #[cfg(feature = "video")]

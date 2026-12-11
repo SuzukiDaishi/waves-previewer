@@ -3797,6 +3797,10 @@ impl crate::app::WavesPreviewer {
             && !self.tabs[tab_idx].loading
             && self.video_audio_extractable(&self.tabs[tab_idx].path);
         let mut copy_video_audio = false;
+        // An audio copy of a video goes back with its picture: a new movie.
+        let video_remux_offered = self.video_remux_target(tab_idx).is_ok();
+        let video_remux_running = self.video_remux.is_some();
+        let mut remux_format: Option<crate::video::mux_mov::PcmFormat> = None;
         ui.horizontal(|ui| {
             let tab = &self.tabs[tab_idx];
             let base = if self.is_virtual_path(&tab.path) {
@@ -3841,6 +3845,31 @@ impl crate::app::WavesPreviewer {
                 {
                     copy_video_audio = true;
                 }
+            }
+            if video_remux_offered {
+                ui.add_enabled_ui(!video_remux_running, |ui| {
+                    ui.menu_button("Save into Video Copy", |ui| {
+                        ui.label(
+                            RichText::new(
+                                "A new .mov beside the video: its picture copied as it is, this sound (edits included) as uncompressed PCM. The video is not changed.",
+                            )
+                            .small()
+                            .weak(),
+                        );
+                        for format in [
+                            crate::video::mux_mov::PcmFormat::Int24,
+                            crate::video::mux_mov::PcmFormat::Float32,
+                        ] {
+                            if ui.button(format.label()).clicked() {
+                                remux_format = Some(format);
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Write this sound back with the video's picture, as a new QuickTime movie")
+                    .on_disabled_hover_text("A video copy is being written");
+                });
             }
             if tab.uses_silent_video_timeline() {
                 ui.add(
@@ -9735,6 +9764,9 @@ impl crate::app::WavesPreviewer {
         }
         if let Some((secs, playing)) = video_request {
             self.request_video_frame_for_tab(tab_idx, secs, playing);
+        }
+        if let Some(format) = remux_format {
+            self.spawn_video_remux(tab_idx, format);
         }
         if copy_video_audio && self.add_tab_audio_as_virtual(tab_idx).is_some() {
             self.push_toast(

@@ -3577,6 +3577,35 @@ impl super::WavesPreviewer {
         Some(self.tabs.get(idx)?.video_panel.as_ref()?.frame_times.as_ref()?.len())
     }
 
+    /// "Edit Audio as New Item" on the active tab. Returns the new row.
+    pub fn test_copy_active_video_audio(&mut self) -> Option<std::path::PathBuf> {
+        let idx = self.active_tab?;
+        self.add_tab_audio_as_virtual(idx)
+    }
+
+    /// The video the active tab's picture comes from.
+    pub fn test_active_video_source(&self) -> Option<std::path::PathBuf> {
+        let idx = self.active_tab?;
+        self.tabs.get(idx)?.video_source.clone()
+    }
+
+    /// "Save into Video Copy" on the active tab, 24-bit. False when the tab
+    /// does not qualify.
+    pub fn test_save_active_audio_into_video(&mut self) -> bool {
+        let Some(idx) = self.active_tab else {
+            return false;
+        };
+        if self.video_remux_target(idx).is_err() {
+            return false;
+        }
+        self.spawn_video_remux(idx, crate::video::mux_mov::PcmFormat::Int24);
+        self.video_remux.is_some()
+    }
+
+    pub fn test_video_remux_running(&self) -> bool {
+        self.video_remux.is_some()
+    }
+
     /// Turn the editor filmstrip on or off without touching the prefs file.
     pub fn test_set_video_strip(&mut self, on: bool) {
         self.video_strip_pref = Some(on);

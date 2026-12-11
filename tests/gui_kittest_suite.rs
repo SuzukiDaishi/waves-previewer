@@ -11561,6 +11561,97 @@ mod kittest_suite {
     }
 
     #[test]
+    fn a_videos_audio_copy_goes_back_into_a_new_movie_with_its_picture() {
+        use std::sync::atomic::{AtomicBool, AtomicU64};
+        // A movie whose sound decodes everywhere: the ProRes fixture with a
+        // PCM tone, written by the same muxer under test.
+        let dir = std::env::temp_dir().join(format!("neowaves-remux-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip.mov");
+        let sr = 48_000u32;
+        let tone: Vec<Vec<f32>> = (0..2)
+            .map(|c| {
+                (0..(sr as usize / 6))
+                    .map(|i| 0.25 * ((i as f32) * 0.02 * (c + 1) as f32).sin())
+                    .collect()
+            })
+            .collect();
+        neowaves::video::mux_mov::remux_with_pcm(
+            &video_fixture_path("prores_422hq_64x48.mov"),
+            &clip,
+            &neowaves::video::mux_mov::PcmAudio {
+                channels: &tone,
+                sample_rate: sr,
+                format: neowaves::video::mux_mov::PcmFormat::Float32,
+                channel_mask: 0,
+                start_secs: 0.0,
+            },
+            &AtomicBool::new(false),
+            &AtomicU64::new(0),
+        )
+        .expect("fixture movie");
+
+        let mut harness = harness_with_folder(dir.clone());
+        wait_for_scan(&mut harness);
+        wait_for_video_metadata(&mut harness, &clip);
+        assert!(harness.state_mut().test_open_tab_for_path(&clip));
+        wait_for_tab_ready(&mut harness);
+        // The video's own tab does not qualify: its sound is already in it.
+        assert!(!harness.state_mut().test_save_active_audio_into_video());
+
+        let copy = harness
+            .state_mut()
+            .test_copy_active_video_audio()
+            .expect("an audio copy");
+        harness.run_steps(3);
+        assert!(harness.state_mut().test_open_tab_for_path(&copy));
+        wait_for_tab_ready(&mut harness);
+        let start = Instant::now();
+        while harness.state().test_active_video_source().is_none() {
+            harness.run_steps(1);
+            assert!(start.elapsed() < TAB_READY_TIMEOUT, "the copy never found its picture");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(harness.state().test_active_video_source(), Some(clip.clone()));
+
+        assert!(harness.state_mut().test_save_active_audio_into_video());
+        let start = Instant::now();
+        while harness.state().test_video_remux_running() {
+            harness.run_steps(1);
+            assert!(start.elapsed() < TAB_READY_TIMEOUT, "the video copy never finished");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let out = dir.join("clip_audio.mov");
+        assert!(out.is_file(), "expected {}", out.display());
+        // Nothing half-written was left behind, and the source is untouched.
+        let stray: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with('.'))
+            .collect();
+        assert!(stray.is_empty(), "temp files left: {stray:?}");
+
+        let (got, got_sr) = neowaves::audio_io::decode_audio_multi(&out).expect("decode");
+        let (want, want_sr) = neowaves::audio_io::decode_audio_multi(&clip).expect("decode");
+        assert_eq!(got_sr, want_sr);
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert_eq!(g.len(), w.len());
+            let worst = g.iter().zip(w).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst < 1.0e-6, "sound changed by {worst}");
+        }
+        let mut a = neowaves::video::container::VideoContainer::open(&clip).unwrap();
+        let mut b = neowaves::video::container::VideoContainer::open(&out).unwrap();
+        assert_eq!(a.index.len(), b.index.len());
+        for i in 0..a.index.len() {
+            assert_eq!(a.read_sample_at(i).unwrap(), b.read_sample_at(i).unwrap());
+        }
+        drop(harness);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn video_with_aac_audio_still_seeks_its_picture_on_the_playhead() {
         let aac_unsupported = !neowaves::audio_io::aac_decode_available();
         let video_dir = wav_dir().join("video");

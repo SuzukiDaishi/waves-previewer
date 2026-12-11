@@ -481,6 +481,34 @@ impl WavesPreviewer {
                     }
                     ui.close();
                 }
+                // O(1) as well: the active tab's own fields.
+                let remux = self
+                    .active_tab
+                    .filter(|_| self.is_editor_workspace_active())
+                    .map(|idx| (idx, self.video_remux_target(idx)));
+                let remux_ok = matches!(remux, Some((_, Ok(_)))) && self.video_remux.is_none();
+                let why = match &remux {
+                    Some((_, Err(why))) => why.clone(),
+                    None => "open an audio copy of a video in the editor".to_string(),
+                    Some((_, Ok(_))) => "a video copy is being written".to_string(),
+                };
+                ui.add_enabled_ui(remux_ok, |ui| {
+                    ui.menu_button("Save Audio into Video Copy", |ui| {
+                        for format in [
+                            crate::video::mux_mov::PcmFormat::Int24,
+                            crate::video::mux_mov::PcmFormat::Float32,
+                        ] {
+                            if ui.button(format!("{}  (.mov)", format.label())).clicked() {
+                                if let Some((idx, _)) = remux {
+                                    self.spawn_video_remux(idx, format);
+                                }
+                                ui.close();
+                            }
+                        }
+                    })
+                    .response
+                    .on_disabled_hover_text(why);
+                });
                 ui.label(
                     RichText::new("In the editor or the picture window:\n, / .  step one frame (Shift: ten)\nF or double-click  full screen")
                         .small()

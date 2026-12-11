@@ -813,6 +813,7 @@ pub struct WavesPreviewer {
     /// A video whose audio is to be copied into a virtual row once its
     /// editor tab has decoded it.
     pending_video_audio_copy: Option<PathBuf>,
+    video_remux: Option<video_audio_ops::VideoRemuxJob>,
     /// Background "does this path exist" service. On a network share a
     /// single `stat` can block for the SMB timeout, so the UI thread takes
     /// none of them: it reads this cache and a worker does the syscalls.
