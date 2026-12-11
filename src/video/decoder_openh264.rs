@@ -124,6 +124,7 @@ pub struct OpenH264Decoder {
     /// allocate a megabyte per picture.
     annexb_scratch: Vec<u8>,
     rgba_scratch: Vec<u8>,
+    tone_map: super::hdr::ToneMapCache,
     /// The box size the frames in `reorder` were scaled into. A change
     /// invalidates them, because they were shrunk on the way in.
     reorder_box: (u32, u32),
@@ -156,6 +157,7 @@ impl OpenH264Decoder {
             reorder: BTreeMap::new(),
             annexb_scratch: Vec::new(),
             rgba_scratch: Vec::new(),
+            tone_map: Default::default(),
             reorder_box: (0, 0),
         })
     }
@@ -202,6 +204,7 @@ impl OpenH264Decoder {
             return Ok(true);
         }
         let rotation = self.source.info().rotation;
+        let colour = self.source.info().colour;
         let out_pts = self
             .source
             .index()
@@ -216,7 +219,7 @@ impl OpenH264Decoder {
             park_picture(
                 &yuv,
                 pts,
-                rotation,
+                (rotation, colour, &mut self.tone_map),
                 box_px,
                 &mut self.rgba_scratch,
                 &mut self.reorder,
@@ -232,6 +235,7 @@ impl OpenH264Decoder {
         }
         self.drained = true;
         let rotation = self.source.info().rotation;
+        let colour = self.source.info().colour;
         let index_len = self.source.index().len();
         let pts: Vec<i64> = (self.next_output_pos..index_len)
             .filter_map(|pos| self.source.index().entry(pos).map(|e| e.pts))
@@ -244,7 +248,7 @@ impl OpenH264Decoder {
             park_picture(
                 yuv,
                 pts,
-                rotation,
+                (rotation, colour, &mut self.tone_map),
                 box_px,
                 &mut self.rgba_scratch,
                 &mut self.reorder,
@@ -266,7 +270,11 @@ fn new_decoder() -> Result<openh264::decoder::Decoder> {
 fn park_picture(
     yuv: &openh264::decoder::DecodedYUV<'_>,
     pts: i64,
-    rotation: super::frame::Rotation,
+    (rotation, colour, tone_map): (
+        super::frame::Rotation,
+        Option<super::hdr::ColourDescription>,
+        &mut super::hdr::ToneMapCache,
+    ),
     box_px: (u32, u32),
     rgba_scratch: &mut Vec<u8>,
     reorder: &mut BTreeMap<i64, Arc<egui::ColorImage>>,
@@ -281,9 +289,10 @@ fn park_picture(
     rgba_scratch.clear();
     rgba_scratch.resize(w * h * 4, 0);
     yuv.write_rgba8(rgba_scratch);
-    if let Some(image) =
+    if let Some(mut image) =
         rgba_to_color_image(rgba_scratch, w as u32, h as u32, rotation, box_px.0, box_px.1)
     {
+        tone_map.apply(colour, &mut image);
         if reorder.len() >= MAX_REORDER_FRAMES {
             // Keep the newest: an over-long reorder run means the wanted
             // frame is still ahead, and the oldest entries are behind it.

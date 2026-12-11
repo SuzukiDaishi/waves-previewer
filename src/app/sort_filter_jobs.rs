@@ -211,7 +211,7 @@ impl WavesPreviewer {
             SortKey::FrameRate => num(m.and_then(|m| m.video.as_deref()).and_then(|v| v.fps())),
             SortKey::VideoCodec => m
                 .and_then(|m| m.video.as_deref())
-                .map(|v| text(v.codec_label.as_str()))
+                .map(|v| CellValue::Text(Cow::Owned(v.codec_column_label())))
                 .unwrap_or(CellValue::Missing),
             SortKey::External(idx) => self
                 .external_visible_columns

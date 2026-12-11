@@ -23,6 +23,7 @@ pub mod annexb;
 pub mod container;
 pub mod frame;
 pub mod h264_sps;
+pub mod hdr;
 pub mod mux_mov;
 pub mod timecode;
 
@@ -49,6 +50,7 @@ use anyhow::Result;
 
 pub use container::{VideoCodec, VideoStreamInfo};
 pub use frame::{Rotation, VideoFrame};
+pub use hdr::{ColourDescription, HdrTransfer};
 pub use timecode::{FrameRate, VideoTimeDisplay};
 
 /// A positioned reader over a video track's pictures.
@@ -134,6 +136,8 @@ pub struct VideoSummary {
     /// Average rate, for a source with no rational one.
     pub nominal_fps: f32,
     pub codec_label: String,
+    /// The picture's HDR transfer, when it is HDR.
+    pub hdr: Option<HdrTransfer>,
 }
 
 impl VideoSummary {
@@ -147,6 +151,17 @@ impl VideoSummary {
             frame_rate: info.frame_rate,
             nominal_fps: info.nominal_fps,
             codec_label: info.codec_label.clone(),
+            hdr: info.hdr(),
+        }
+    }
+
+    /// What the Codec column shows: `HEVC`, or `HEVC · HDR PQ`, so an HDR
+    /// filter is a text filter on that column.
+    pub fn codec_column_label(&self) -> String {
+        match self.hdr {
+            Some(hdr) if self.codec_label.is_empty() => hdr.label().to_string(),
+            Some(hdr) => format!("{} · {}", self.codec_label, hdr.label()),
+            None => self.codec_label.clone(),
         }
     }
 
@@ -189,8 +204,9 @@ impl VideoSummary {
         if !fps.is_empty() {
             parts.push(format!("{fps} fps"));
         }
-        if !self.codec_label.is_empty() {
-            parts.push(self.codec_label.clone());
+        let codec = self.codec_column_label();
+        if !codec.is_empty() {
+            parts.push(codec);
         }
         parts.join(" · ")
     }
@@ -272,6 +288,7 @@ fn ts_stream_info_with_probe(
             .and_then(|step| FrameRate::new(PTS_CLOCK_HZ as u64, step as u64)),
         codec_label: video.kind.label().to_string(),
         codec,
+        colour: sps.and_then(|sps| sps.colour),
     };
     Ok((info, start_secs, probe))
 }

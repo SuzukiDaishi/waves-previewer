@@ -209,6 +209,7 @@ impl MediaFoundationDecoder {
             frame_rate: None,
             codec_label: "video".to_string(),
             codec: VideoCodec::Unknown,
+            colour: None,
         };
         let _ = rotation_hint;
 
@@ -362,6 +363,7 @@ impl MediaFoundationDecoder {
         self.info.frame_rate = container.frame_rate;
         self.info.codec_label = container.codec_label.clone();
         self.info.codec = container.codec;
+        self.info.colour = container.colour;
     }
 
     fn rgb32_type(frame_size: Option<(u32, u32)>) -> Result<IMFMediaType> {

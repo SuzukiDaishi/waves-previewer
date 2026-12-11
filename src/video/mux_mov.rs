@@ -483,6 +483,61 @@ fn read_moov<R: Read + Seek>(reader: &mut R) -> Result<Node> {
     bail!("no movie box (moov): not an MP4 or QuickTime file")
 }
 
+/// The `colr` box of a video track's first sample entry (`nclx`, or
+/// QuickTime's `nclc`), read from the movie box. `None` when there is none,
+/// or the file cannot be read.
+pub(super) fn track_colour(path: &Path, track_id: u32) -> Option<super::hdr::ColourDescription> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let moov = read_moov(&mut file).ok()?;
+    let trak = moov
+        .children()
+        .iter()
+        .filter(|n| n.kind() == b"trak")
+        .find(|trak| track_id_of(trak).ok() == Some(track_id))?;
+    let stsd = trak
+        .path(&[b"mdia", b"minf", b"stbl", b"stsd"])?
+        .payload()
+        .ok()?;
+    colr_in_stsd(stsd)
+}
+
+/// A visual sample entry's header and fields, before its child boxes:
+/// size, type, 6 reserved bytes, data reference index, then 70 bytes of
+/// VisualSampleEntry fields.
+const VISUAL_SAMPLE_ENTRY_LEN: usize = 86;
+
+fn colr_in_stsd(stsd: &[u8]) -> Option<super::hdr::ColourDescription> {
+    // Full box header and entry count, then the first entry.
+    let entry_size = be32(stsd, 8).ok()? as usize;
+    let entry = stsd.get(8..8 + entry_size)?;
+    let mut at = VISUAL_SAMPLE_ENTRY_LEN;
+    while at + 8 <= entry.len() {
+        let size = be32(entry, at).ok()? as usize;
+        if size < 8 || at + size > entry.len() {
+            return None;
+        }
+        if &entry[at + 4..at + 8] == b"colr" {
+            let body = &entry[at + 8..at + size];
+            let kind = body.get(..4)?;
+            if kind != b"nclx" && kind != b"nclc" {
+                return None;
+            }
+            let field = |i: usize| -> Option<u8> {
+                let v = u16::from_be_bytes(body.get(4 + 2 * i..6 + 2 * i)?.try_into().ok()?);
+                u8::try_from(v).ok()
+            };
+            return Some(super::hdr::ColourDescription {
+                primaries: field(0)?,
+                transfer: field(1)?,
+                matrix: field(2)?,
+                full_range: kind == b"nclx" && body.get(10).is_some_and(|b| b & 0x80 != 0),
+            });
+        }
+        at += size;
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // Reading a track.
 

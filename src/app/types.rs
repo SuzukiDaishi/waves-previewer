@@ -6814,6 +6814,7 @@ mod video_panel_state_tests {
             frame_rate: None,
             codec_label: "test".to_string(),
             codec: crate::video::VideoCodec::Unknown,
+            colour: None,
         });
         panel.status = VideoPanelStatus::Ready;
         panel

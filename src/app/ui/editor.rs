@@ -2330,13 +2330,23 @@ impl crate::app::WavesPreviewer {
         match labels {
             VideoSurfaceLabels::None => {}
             VideoSurfaceLabels::Strip(display) => {
-                painter.text(
+                let video_rect = painter.text(
                     rect.left_top() + egui::vec2(4.0, 2.0),
                     egui::Align2::LEFT_TOP,
                     "VIDEO",
                     label_font.clone(),
                     label_col,
                 );
+                if let Some(hdr) = panel.info.hdr() {
+                    let chip = painter.text(
+                        video_rect.right_top() + egui::vec2(6.0, 0.0),
+                        egui::Align2::LEFT_TOP,
+                        hdr.label(),
+                        label_font.clone(),
+                        HDR_BADGE_COLOR,
+                    );
+                    Self::hdr_badge_tooltip(ui, chip, (surface_key, tab_id, "hdr"));
+                }
                 if let Some(text) = time_text(display) {
                     let text_rect = painter.text(
                         rect.right_bottom() + egui::vec2(-4.0, -2.0),
@@ -2353,6 +2363,21 @@ impl crate::app::WavesPreviewer {
                 }
             }
             VideoSurfaceLabels::Overlay(display) => {
+                if let Some(hdr) = panel.info.hdr() {
+                    let galley = painter.layout_no_wrap(
+                        hdr.label().to_string(),
+                        egui::FontId::monospace(13.0),
+                        HDR_BADGE_COLOR,
+                    );
+                    let pad = egui::vec2(6.0, 3.0);
+                    let bg = egui::Rect::from_min_size(
+                        rect.left_top() + egui::vec2(12.0, 12.0),
+                        galley.size() + pad * 2.0,
+                    );
+                    painter.rect_filled(bg, 4.0, Color32::from_black_alpha(170));
+                    painter.galley(bg.min + pad, galley, HDR_BADGE_COLOR);
+                    Self::hdr_badge_tooltip(ui, bg, (surface_key, tab_id, "hdr"));
+                }
                 if let Some(text) = time_text(display) {
                     let font = egui::FontId::monospace(15.0);
                     let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
@@ -2375,6 +2400,18 @@ impl crate::app::WavesPreviewer {
                 .on_hover_text(reason);
         }
         cycle_clicked
+    }
+
+    /// What an HDR badge says when hovered: whether the picture on screen
+    /// is tone mapped.
+    fn hdr_badge_tooltip(ui: &egui::Ui, rect: egui::Rect, id: impl std::hash::Hash) {
+        let text = if crate::video::hdr::tonemap_enabled() {
+            "HDR source, tone mapped to SDR for this panel (Tools > Video)"
+        } else {
+            "HDR source, shown as coded: tone mapping is off (Tools > Video)"
+        };
+        ui.interact(rect, egui::Id::new(id), Sense::hover())
+            .on_hover_text(text);
     }
 
     /// The time readout on a picture is a button that cycles how time is
@@ -10069,6 +10106,9 @@ mod tests {
         }
     }
 }
+
+/// The HDR badge on a picture: amber, like the other source notes.
+const HDR_BADGE_COLOR: Color32 = Color32::from_rgb(232, 190, 96);
 
 /// What a picture surface draws over the picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

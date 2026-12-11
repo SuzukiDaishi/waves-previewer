@@ -99,6 +99,31 @@ foreach ($fixture in $proresFixtures) {
     $proresOutputs += $proresPath
 }
 
+# HDR: one flat grey at each transfer's reference white, BT.2020 primaries.
+# PQ 58% is 203 nits (0x94); HLG 75% is 0xBF.
+$hdrFixtures = @(
+    @{ Name = "prores_hdr_pq_64x48.mov"; Grey = "0x949494"; Trc = "smpte2084";
+       Codec = @("-c:v", "prores_ks", "-profile:v", "hq"); PixFmt = "yuv422p10le" },
+    @{ Name = "h264_hdr_hlg_64x48.mp4"; Grey = "0xBFBFBF"; Trc = "arib-std-b67";
+       Codec = @("-c:v", "libx264", "-preset", "veryfast"); PixFmt = "yuv420p" }
+)
+foreach ($fixture in $hdrFixtures) {
+    $hdrPath = Join-Path $resolvedOutput $fixture.Name
+    & $ffmpeg (@(
+        "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "color=c=$($fixture.Grey):s=64x48:r=24", "-frames:v", "4",
+        "-vf", "scale=out_color_matrix=bt2020:out_range=tv,format=$($fixture.PixFmt)"
+    ) + $fixture.Codec + @(
+        "-colorspace", "bt2020nc", "-color_primaries", "bt2020",
+        "-color_trc", $fixture.Trc, "-color_range", "tv",
+        "-bitexact", $hdrPath
+    ))
+    if ($LASTEXITCODE -ne 0) {
+        throw "ffmpeg failed while creating $hdrPath"
+    }
+    $proresOutputs += $hdrPath
+}
+
 # MPEG-TS: AVCHD-shaped .mts / .m2ts files. `-mpegts_m2ts_mode 1` writes the
 # 192-byte packets (a 4-byte arrival timestamp ahead of each 188-byte TS
 # packet) that camcorders and Blu-ray use. Small pictures keep them light;

@@ -51,9 +51,17 @@ pub struct VideoStreamInfo {
     pub codec_label: String,
     /// Whether a decoder in this build can handle the codec.
     pub codec: VideoCodec,
+    /// Colour description from the container's `colr` box, else the codec's
+    /// own headers. `None` when nothing says, which means SDR BT.709/601.
+    pub colour: Option<super::hdr::ColourDescription>,
 }
 
 impl VideoStreamInfo {
+    /// The stream's HDR transfer, when it has one.
+    pub fn hdr(&self) -> Option<super::hdr::HdrTransfer> {
+        self.colour.and_then(|colour| colour.hdr())
+    }
+
     /// Display aspect ratio, guarded against a zero dimension.
     pub fn aspect(&self) -> f32 {
         if self.display_height == 0 {
@@ -244,8 +252,9 @@ impl VideoContainer {
             .tracks()
             .get(&track_id)
             .context("video track vanished")?;
-        let info = stream_info_for(track);
+        let mut info = stream_info_for(track);
         let params = avc_parameter_sets(track);
+        info.colour = track_colour(path, track_id, &params);
         let index = build_sample_index(track)?;
 
         let mut container = Self {
@@ -277,6 +286,7 @@ impl VideoContainer {
             anyhow::bail!("video track has no samples");
         }
         let mut info = stream_info_for(track);
+        info.colour = track_colour(path, track_id, &avc_parameter_sets(track));
         if info.codec == VideoCodec::Unknown {
             if let Ok(Some(first)) = reader.read_sample(track_id, 1) {
                 recognise_prores(&mut info, &first.bytes);
@@ -345,7 +355,25 @@ fn stream_info_for(track: &mp4::Mp4Track) -> VideoStreamInfo {
         frame_rate: dominant_frame_rate(track),
         codec_label: codec.label().to_string(),
         codec,
+        colour: None,
     }
+}
+
+/// The track's colour description: its `colr` box, else the VUI of an
+/// H.264 track's first SPS. The `mp4` crate drops `colr`, so the movie box is
+/// read again for it -- it was just read, so the bytes come from the cache.
+fn track_colour(
+    path: &Path,
+    track_id: u32,
+    params: &ParameterSets,
+) -> Option<super::hdr::ColourDescription> {
+    super::mux_mov::track_colour(path, track_id).or_else(|| {
+        params
+            .sps
+            .iter()
+            .find_map(|sps| super::h264_sps::parse_sps(sps))
+            .and_then(|sps| sps.colour)
+    })
 }
 
 /// Name a ProRes track from its first frame.
@@ -361,11 +389,31 @@ fn recognise_prores(info: &mut VideoStreamInfo, first: &[u8]) {
         return;
     };
     info.codec = VideoCodec::ProRes;
+    if info.colour.is_none() {
+        info.colour = prores_colour(&header);
+    }
     info.codec_label = match header.chroma_format {
         oxideav_prores::frame::ChromaFormat::Y444 => "ProRes 4444",
         oxideav_prores::frame::ChromaFormat::Y422 => "ProRes 422",
     }
     .to_string();
+}
+
+/// What a ProRes frame header says about colour, when it says anything:
+/// RDD 36 uses the H.273 code points, with 0 and 2 for "not specified".
+pub(super) fn prores_colour(
+    header: &oxideav_prores::frame::FrameHeader,
+) -> Option<super::hdr::ColourDescription> {
+    let unspecified = |v: u8| v == 0 || v == 2;
+    if unspecified(header.transfer_characteristic) && unspecified(header.color_primaries) {
+        return None;
+    }
+    Some(super::hdr::ColourDescription {
+        primaries: header.color_primaries,
+        transfer: header.transfer_characteristic,
+        matrix: header.matrix_coefficients,
+        full_range: false,
+    })
 }
 
 /// The frame rate most of the track's samples run at: the `stts` delta

@@ -3748,6 +3748,10 @@ fn video_summary_json(path: &Path) -> Value {
                 "fps": summary.fps(),
                 "frame_rate": summary.frame_rate.map(|r| format!("{}/{}", r.num, r.den)),
                 "codec": summary.codec_label,
+                "hdr": summary.hdr.map(|hdr| match hdr {
+                    crate::video::HdrTransfer::Pq => "PQ",
+                    crate::video::HdrTransfer::Hlg => "HLG",
+                }),
                 "duration": info.duration_secs,
             })
         }

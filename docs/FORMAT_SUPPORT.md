@@ -108,8 +108,14 @@ Media Foundation、`src/audio_mf.rs`）。借りられる環境では mp4 / m4a 
 - それ以外で映像コーデックが H.264 以外 (AV1 / VP9、および Media Foundation の
   無い環境の HEVC) の場合は、**音声は通常どおり再生され**、映像パネルだけが
   `no preview (コーデック名)` になる。
-- HDR (PQ / HLG) はトーンマップせず SDR として表示するため、色が浅く出る。
-  Windows の Media Foundation 経路では OS 側が変換するため概ね正しく出る。
+- HDR (PQ / HLG) は `colr` (nclx / nclc)、ProRes のフレームヘッダ、H.264 の
+  SPS VUI から判定し、Codec 列・ツールチップ・映像パネルに `HDR PQ` /
+  `HDR HLG` と出す (CLI の JSON は `"hdr"`)。内蔵デコーダー (ProRes /
+  openh264) の経路では、BT.2390 の EETF で SDR へトーンマップし、BT.2020 を
+  BT.709 へ変換して表示する (`video/hdr.rs`)。参照白 (203 nit) は SDR 白の約
+  90% に、1,000 nit が SDR 白になる。Tools > Video の「Tone map HDR pictures
+  to SDR」で切り替えられる (既定 ON、prefs の `video_hdr_tonemap`)。Media
+  Foundation の経路は OS の変換に任せる。
 - 縦向き撮影 (`tkhd` の回転行列) は正しい向き・アスペクトで表示する。
 
 ## 2. Loop marker (単一サスティンループ)

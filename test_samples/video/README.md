@@ -25,6 +25,18 @@ was handed.
 - `prores_422hq_64x48.mov` is ProRes 422 HQ (`apch`), opaque, with a black
   right half. It covers the half-width chroma path.
 
+Two HDR fixtures from the same script, four 64x48 frames at 24 fps of one
+flat grey at their transfer's reference white, BT.2020 primaries:
+
+- `prores_hdr_pq_64x48.mov` is ProRes 422 HQ declared PQ (SMPTE ST 2084) in
+  its `colr` box and frame header, grey at PQ 58% (203 nits).
+- `h264_hdr_hlg_64x48.mp4` is H.264 declared HLG (ARIB STD-B67), grey at
+  75%. Its SPS VUI carries the same colour description as its `colr` box.
+
+Both must be reported as HDR (`HDR PQ` / `HDR HLG` in the Codec column), and
+with tone mapping on (the default) the bundled decoders must show the grey at
+about 90% of SDR white rather than the dull grey its code values read as.
+
 The MPEG-TS files come from the same script. They use the 192-byte packets
 AVCHD and Blu-ray write (`-mpegts_m2ts_mode 1`), whatever the extension.
 

@@ -35,6 +35,7 @@ pub struct ProResDecoder {
     next_pos: usize,
     /// Reused across frames so playback does not allocate 8 MB per picture.
     rgba_scratch: Vec<u8>,
+    tone_map: super::hdr::ToneMapCache,
 }
 
 impl ProResDecoder {
@@ -49,6 +50,7 @@ impl ProResDecoder {
             container,
             next_pos: 0,
             rgba_scratch: Vec::new(),
+            tone_map: Default::default(),
         })
     }
 }
@@ -107,7 +109,7 @@ impl VideoDecoder for ProResDecoder {
         ) else {
             anyhow::bail!("prores: decoded planes do not describe one picture");
         };
-        let Some(image) = rgba_to_color_image(
+        let Some(mut image) = rgba_to_color_image(
             &self.rgba_scratch,
             w,
             h,
@@ -117,6 +119,13 @@ impl VideoDecoder for ProResDecoder {
         ) else {
             return Ok(None);
         };
+        // The container's `colr` wins; a bare stream says it per frame.
+        let colour = self
+            .container
+            .info
+            .colour
+            .or_else(|| super::container::prores_colour(&header));
+        self.tone_map.apply(colour, &mut image);
         Ok(Some(VideoFrame {
             pts_secs,
             image: Arc::new(image),

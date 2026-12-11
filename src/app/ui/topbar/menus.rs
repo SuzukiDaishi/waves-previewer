@@ -522,6 +522,17 @@ impl WavesPreviewer {
                 {
                     self.set_video_strip_enabled(strip);
                 }
+                let mut tonemap = crate::video::hdr::tonemap_enabled();
+                if ui
+                    .checkbox(&mut tonemap, "Tone map HDR pictures to SDR")
+                    .on_hover_text(
+                        "PQ and HLG sources look grey and washed out read as SDR. On: map them for this screen \
+                         (the bundled decoders; Media Foundation converts by itself)",
+                    )
+                    .changed()
+                {
+                    self.set_video_hdr_tonemap(tonemap);
+                }
                 ui.separator();
                 ui.label("Show time as");
                 let mut display = self.video_time_display;

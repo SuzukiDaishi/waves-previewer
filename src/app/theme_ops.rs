@@ -429,6 +429,8 @@ impl WavesPreviewer {
                         self.volume_db = v.clamp(crate::levels::VOLUME_MIN_DB, crate::levels::VOLUME_MAX_DB);
                     }
                 }
+            } else if let Some(rest) = line.strip_prefix("video_hdr_tonemap=") {
+                crate::video::hdr::set_tonemap_enabled(rest.trim() != "0");
             } else if let Some(rest) = line.strip_prefix("video_strip=") {
                 self.video_strip_pref = match rest.trim() {
                     "1" => Some(true),
@@ -1283,6 +1285,11 @@ zoo_flip_manual={}\n",
         if let Some(on) = self.video_strip_pref {
             out.push_str(if on { "video_strip=1\n" } else { "video_strip=0\n" });
         }
+        out.push_str(if crate::video::hdr::tonemap_enabled() {
+            "video_hdr_tonemap=1\n"
+        } else {
+            "video_hdr_tonemap=0\n"
+        });
         out.push_str("perf_tier=");
         out.push_str(self.perf.preference.as_str());
         out.push('\n');

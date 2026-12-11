@@ -303,6 +303,22 @@ impl WavesPreviewer {
         }
     }
 
+    /// Turn HDR tone mapping on or off. Pictures already decoded were mapped
+    /// (or not) on the way in, so the panels' workers and the filmstrips
+    /// start over and decode again under the new setting.
+    pub(super) fn set_video_hdr_tonemap(&mut self, on: bool) {
+        if crate::video::hdr::tonemap_enabled() == on {
+            return;
+        }
+        crate::video::hdr::set_tonemap_enabled(on);
+        self.save_prefs();
+        self.video_workers.clear();
+        for tab in &mut self.tabs {
+            tab.video_panel = None;
+        }
+        self.video_strip = Default::default();
+    }
+
     /// Stop the worker for a tab that is closing or changing path.
     pub(super) fn stop_video_worker_for_tab_id(&mut self, tab_id: u64) {
         self.video_workers.retain(|worker| worker.tab_id != tab_id);
@@ -964,6 +980,7 @@ pub(super) fn placeholder_stream_info() -> crate::video::VideoStreamInfo {
         frame_rate: None,
         codec_label: String::new(),
         codec: crate::video::VideoCodec::Unknown,
+        colour: None,
     }
 }
 
@@ -1167,6 +1184,7 @@ mod tests {
             frame_rate: None,
             codec_label: "test".to_string(),
             codec: crate::video::VideoCodec::H264,
+            colour: None,
         });
         panel.status = VideoPanelStatus::Ready;
         panel.wanted_box_changed_at = now;

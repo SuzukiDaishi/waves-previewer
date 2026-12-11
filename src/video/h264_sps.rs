@@ -8,6 +8,8 @@
 //! before (or without) a decoder. Everything here is a pure function over
 //! bytes that may be damaged: a truncated SPS returns `None`, never panics.
 
+pub use super::hdr::ColourDescription;
+
 /// NAL unit types this module needs to recognise (ITU-T H.264 Table 7-1).
 const NAL_SLICE: u8 = 1;
 const NAL_IDR: u8 = 5;
@@ -56,15 +58,6 @@ pub struct SpsInfo {
     /// Colour description from the VUI (ITU-T H.273 code points), when the
     /// stream carries one.
     pub colour: Option<ColourDescription>,
-}
-
-/// ITU-T H.273 code points, as H.264's VUI and ISO-BMFF's `nclx` carry them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ColourDescription {
-    pub primaries: u8,
-    pub transfer: u8,
-    pub matrix: u8,
-    pub full_range: bool,
 }
 
 impl SpsInfo {

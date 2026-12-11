@@ -1238,7 +1238,7 @@ impl crate::app::WavesPreviewer {
                                         .map(|v| match sorted_col {
                                             C::VideoResolution => v.resolution_label(),
                                             C::FrameRate => v.fps_label(),
-                                            _ => v.codec_label.clone(),
+                                            _ => v.codec_column_label(),
                                         })
                                         .filter(|s| !s.is_empty())
                                         .unwrap_or_else(|| "-".into());
