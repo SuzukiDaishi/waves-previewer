@@ -11483,6 +11483,54 @@ mod kittest_suite {
     }
 
     #[test]
+    fn comma_and_period_step_a_video_one_picture_at_a_time() {
+        // Four 24 fps ProRes pictures and no audio: a silent timeline the
+        // steps walk, clamped at either end.
+        let path = video_fixture_path("prores_422hq_64x48.mov");
+        let mut harness = harness_with_folder(wav_dir().join("video"));
+        wait_for_scan(&mut harness);
+        wait_for_video_metadata(&mut harness, &path);
+        assert!(harness.state_mut().test_open_tab_for_path(&path));
+        wait_for_tab_ready(&mut harness);
+        let start = Instant::now();
+        while harness.state().test_active_video_frame_count().is_none() {
+            harness.run_steps(1);
+            assert!(start.elapsed() < TAB_READY_TIMEOUT, "video index never arrived");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(harness.state().test_active_video_frame_count(), Some(4));
+        let sr = harness
+            .state()
+            .test_active_editor_display_sample_rate()
+            .expect("display sample rate") as f64;
+        let frame_at = |harness: &Harness<'static, WavesPreviewer>| -> f64 {
+            let pos = harness.state().test_playhead_display_now().expect("playhead");
+            pos as f64 / sr * 24.0
+        };
+        let mut press = |harness: &mut Harness<'static, WavesPreviewer>, mods, key| {
+            harness.key_press_modifiers(mods, key);
+            harness.run_steps(2);
+        };
+        press(&mut harness, Modifiers::NONE, Key::Period);
+        let f = frame_at(&harness);
+        assert!((1.0..1.0 + 24.0 / sr * 1.5).contains(&f), "one step: frame {f}");
+        press(&mut harness, Modifiers::NONE, Key::Period);
+        assert!((frame_at(&harness) - 2.0).abs() < 0.01);
+        // Ten frames forward stops on the last picture.
+        press(&mut harness, Modifiers::SHIFT, Key::Period);
+        assert!((frame_at(&harness) - 3.0).abs() < 0.01);
+        press(&mut harness, Modifiers::NONE, Key::Comma);
+        assert!((frame_at(&harness) - 2.0).abs() < 0.01);
+        press(&mut harness, Modifiers::SHIFT, Key::Comma);
+        assert!(frame_at(&harness).abs() < 0.01);
+        // Stepping a video never set up a virtual trim (Shift+V / V share
+        // the key column with these in the editor table).
+        assert_eq!(harness.state().test_active_video_frame_count(), Some(4));
+        let pts = wait_for_video_pts(&mut harness, 0.0);
+        assert!(pts.abs() < 1.0e-6, "the first picture is shown: {pts}");
+    }
+
+    #[test]
     fn video_with_aac_audio_still_seeks_its_picture_on_the_playhead() {
         let aac_unsupported = !neowaves::audio_io::aac_decode_available();
         let video_dir = wav_dir().join("video");

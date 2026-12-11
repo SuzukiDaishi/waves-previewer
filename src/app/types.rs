@@ -2946,6 +2946,8 @@ pub struct VideoPanelState {
     /// One-frame UI signal consumed by `ui_editor_view` after it releases the
     /// mutable tab borrow.
     pub popout_requested: bool,
+    /// The time readout was clicked; the app cycles the display pref.
+    pub time_display_cycle_requested: bool,
 }
 
 impl VideoPanelState {
@@ -2978,6 +2980,7 @@ impl VideoPanelState {
             decode_timing_samples: 0,
             seeking: false,
             popout_requested: false,
+            time_display_cycle_requested: false,
         }
     }
 

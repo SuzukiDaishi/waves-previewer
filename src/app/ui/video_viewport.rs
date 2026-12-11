@@ -1,5 +1,51 @@
+use super::editor::VideoSurfaceLabels;
 use crate::app::render::video_panel;
 use crate::app::{PlaybackSourceKind, WavesPreviewer};
+
+/// What the viewer window's own keys and clicks asked for this frame. The
+/// window is a separate OS viewport, so the main window's key handling never
+/// sees its input: the handful of keys that make sense while looking at a
+/// picture are read here.
+#[derive(Default)]
+struct ViewerActions {
+    toggle_fullscreen: bool,
+    leave_fullscreen: bool,
+    cycle_time_display: bool,
+    toggle_play: bool,
+    /// Frames to step, `,` / `.` (Shift: ten).
+    step: i64,
+}
+
+fn viewer_input(ui: &egui::Ui, rect: egui::Rect, tab_id: u64) -> ViewerActions {
+    use egui::{Key, Modifiers};
+    let mut actions = ViewerActions::default();
+    let response = ui.interact(
+        rect,
+        egui::Id::new(("detached_video_surface", tab_id)),
+        egui::Sense::click(),
+    );
+    actions.toggle_fullscreen = response.double_clicked();
+    ui.ctx().input_mut(|i| {
+        let shift = i.modifiers.shift;
+        if i.consume_key(Modifiers::NONE, Key::F) || i.consume_key(Modifiers::NONE, Key::F11) {
+            actions.toggle_fullscreen = true;
+        }
+        if i.consume_key(Modifiers::NONE, Key::Escape) {
+            actions.leave_fullscreen = true;
+        }
+        if i.consume_key(Modifiers::NONE, Key::Space) {
+            actions.toggle_play = true;
+        }
+        let step = if shift { 10 } else { 1 };
+        if i.consume_key(Modifiers::NONE, Key::Comma) {
+            actions.step -= step;
+        }
+        if i.consume_key(Modifiers::NONE, Key::Period) {
+            actions.step += step;
+        }
+    });
+    actions
+}
 
 impl WavesPreviewer {
     pub(super) fn detached_video_viewport_id(tab_id: u64) -> egui::ViewportId {
@@ -8,7 +54,7 @@ impl WavesPreviewer {
 
     /// Select the single tab shown by the detached viewer. Switching targets
     /// releases the previous tab's large decode request immediately.
-    pub(super) fn open_detached_video_for_tab(&mut self, tab_id: u64, ctx: &egui::Context) {
+    pub(in crate::app) fn open_detached_video_for_tab(&mut self, tab_id: u64, ctx: &egui::Context) {
         if self.detached_video_tab_id != Some(tab_id) {
             if let Some(previous_id) = self.detached_video_tab_id {
                 if let Some(panel) = self
@@ -82,6 +128,9 @@ impl WavesPreviewer {
             .with_min_inner_size([320.0, 180.0])
             .with_resizable(true);
         let mut close_requested = false;
+        let mut actions = ViewerActions::default();
+        let max_box = self.perf.video_viewer_max_box();
+        let time_display = self.video_time_display;
 
         {
             let panel = self.tabs[tab_idx]
@@ -99,19 +148,44 @@ impl WavesPreviewer {
                     rect.shrink(2.0),
                     panel.info.aspect(),
                     ui.ctx().pixels_per_point(),
+                    max_box,
                 );
-                Self::paint_video_surface(
+                actions = viewer_input(ui, rect, tab_id);
+                // The readout shows while the pointer is over the window
+                // (or the window is full screen): a picture to look at,
+                // with the time there when it is asked for.
+                let hovered = ui.rect_contains_pointer(rect);
+                let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen).unwrap_or(false);
+                let labels = if hovered || fullscreen {
+                    VideoSurfaceLabels::Overlay(time_display)
+                } else {
+                    VideoSurfaceLabels::None
+                };
+                actions.cycle_time_display |= Self::paint_video_surface(
                     ui,
                     tab_id,
                     panel,
                     rect,
                     video_secs,
-                    false,
+                    labels,
                     "detached_video_panel",
                 );
+                if actions.toggle_fullscreen || (actions.leave_fullscreen && fullscreen) {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+                }
             });
         }
         self.window_owner.keep_in_front(viewport_id, &title);
+        if actions.cycle_time_display {
+            self.cycle_video_time_display();
+        }
+        if actions.step != 0 {
+            self.editor_step_video_frames(tab_idx, actions.step);
+        }
+        if actions.toggle_play {
+            self.request_workspace_play_toggle();
+        }
 
         if close_requested {
             if let Some(panel) = self.tabs[tab_idx].video_panel.as_mut() {

@@ -206,6 +206,28 @@ impl VideoTimeDisplay {
         }
     }
 
+    /// The prefs file's word for it.
+    pub fn key(self) -> &'static str {
+        match self {
+            VideoTimeDisplay::Timecode => "timecode",
+            VideoTimeDisplay::Seconds => "seconds",
+            VideoTimeDisplay::Frames => "frames",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|d| d.key() == key.trim())
+    }
+
+    /// The next form, for a click on the readout.
+    pub fn next(self) -> Self {
+        match self {
+            VideoTimeDisplay::Timecode => VideoTimeDisplay::Seconds,
+            VideoTimeDisplay::Seconds => VideoTimeDisplay::Frames,
+            VideoTimeDisplay::Frames => VideoTimeDisplay::Timecode,
+        }
+    }
+
     /// `secs` in this form. Without a frame rate, timecode and frames fall
     /// back to seconds rather than inventing a rate.
     pub fn format(self, secs: f64, rate: Option<FrameRate>) -> String {
@@ -215,6 +237,37 @@ impl VideoTimeDisplay {
             _ => format_seconds(secs),
         }
     }
+}
+
+/// Where the picture `delta` frames from the one showing at `secs` starts.
+///
+/// `times` is every picture's presentation time, ascending -- the container's
+/// own index, which is right for a variable-rate recording. Without one the
+/// step is counted at `rate`. The picture showing at `secs` is the last one
+/// that starts at or before it, so stepping by 0 lands on that picture's own
+/// start. The result is clamped to the first and last picture. `None` when
+/// there is neither an index nor a rate to step by.
+pub fn step_frame_secs(
+    times: Option<&[f64]>,
+    rate: Option<FrameRate>,
+    secs: f64,
+    delta: i64,
+) -> Option<f64> {
+    // A playhead parked on a frame's start from a sample position sits a
+    // fraction of a sample either side of it; treat that as on the frame.
+    const ON_FRAME_SLACK_SECS: f64 = 1.0e-6;
+    let secs = if secs.is_finite() { secs } else { 0.0 };
+    if let Some(times) = times.filter(|t| !t.is_empty()) {
+        let showing = times
+            .partition_point(|&t| t <= secs + ON_FRAME_SLACK_SECS)
+            .saturating_sub(1) as i64;
+        let target = (showing + delta).clamp(0, times.len() as i64 - 1);
+        return Some(times[target as usize]);
+    }
+    let rate = rate?;
+    let showing = rate.frame_at(secs.max(0.0)) as i64;
+    let target = (showing + delta).max(0) as u64;
+    Some(rate.frame_start_secs(target))
 }
 
 /// `m:ss.ss`.
@@ -310,5 +363,46 @@ mod tests {
         let rate = FrameRate::new(25, 1);
         assert_eq!(VideoTimeDisplay::Frames.format(2.0, rate), "#50");
         assert_eq!(VideoTimeDisplay::Seconds.format(2.0, rate), "0:02.00");
+    }
+
+    #[test]
+    fn a_step_walks_the_index_and_stops_at_either_end() {
+        // A variable-rate clip: the gap between the 2nd and 3rd picture is
+        // twice the others. Stepping must land on the pictures themselves.
+        let times = [0.0, 0.04, 0.12, 0.16];
+        let t = Some(&times[..]);
+        assert_eq!(step_frame_secs(t, None, 0.05, 1), Some(0.12));
+        assert_eq!(step_frame_secs(t, None, 0.05, -1), Some(0.0));
+        assert_eq!(step_frame_secs(t, None, 0.05, 0), Some(0.04));
+        // Parked exactly on a picture (or a hair before it) counts as on it.
+        assert_eq!(step_frame_secs(t, None, 0.12 - 1.0e-9, 1), Some(0.16));
+        assert_eq!(step_frame_secs(t, None, 0.16, 10), Some(0.16));
+        assert_eq!(step_frame_secs(t, None, 0.0, -10), Some(0.0));
+        // Before the first picture, "the one showing" is the first.
+        assert_eq!(step_frame_secs(t, None, -1.0, 1), Some(0.04));
+    }
+
+    #[test]
+    fn without_an_index_a_step_is_counted_at_the_rate() {
+        let rate = FrameRate::new(25, 1).unwrap();
+        let got = step_frame_secs(None, Some(rate), 1.0, 10).unwrap();
+        assert!((got - 1.4).abs() < 1.0e-9, "{got}");
+        let got = step_frame_secs(None, Some(rate), 0.03, -5).unwrap();
+        assert_eq!(got, 0.0);
+        assert_eq!(step_frame_secs(None, None, 1.0, 1), None);
+        assert_eq!(step_frame_secs(Some(&[]), None, 1.0, 1), None);
+    }
+
+    #[test]
+    fn the_display_pref_round_trips_and_cycles() {
+        for d in VideoTimeDisplay::ALL {
+            assert_eq!(VideoTimeDisplay::from_key(d.key()), Some(d));
+        }
+        assert_eq!(VideoTimeDisplay::from_key("nope"), None);
+        let mut d = VideoTimeDisplay::Timecode;
+        for _ in 0..3 {
+            d = d.next();
+        }
+        assert_eq!(d, VideoTimeDisplay::Timecode);
     }
 }

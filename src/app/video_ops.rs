@@ -157,6 +157,59 @@ impl WavesPreviewer {
     /// video tab -- keeps the trim chain it was cut by, so following that
     /// chain back to a file says which video and from where. Anything else
     /// has no picture.
+    /// Timecode -> seconds -> frames -> timecode, and remembered.
+    pub(super) fn cycle_video_time_display(&mut self) {
+        self.video_time_display = self.video_time_display.next();
+        self.save_prefs();
+    }
+
+    /// The rate a video tab counts frames at: the container's, else the
+    /// nominal one the decoder reported, else none.
+    pub(super) fn video_frame_rate_for_tab(tab: &crate::app::EditorTab) -> Option<crate::video::FrameRate> {
+        let info = &tab.video_panel.as_ref()?.info;
+        info.frame_rate
+            .or_else(|| crate::video::FrameRate::from_fps(f64::from(info.nominal_fps)))
+    }
+
+    /// Move the playhead of a video tab `delta` pictures from the one showing,
+    /// pausing first: a step is for looking at one picture. Lands on the
+    /// picture's first audio sample, so the panel shows exactly that picture.
+    /// Returns false when the tab has no picture to step through.
+    pub(super) fn editor_step_video_frames(&mut self, tab_idx: usize, delta: i64) -> bool {
+        let out_sr = self.audio.shared.out_sample_rate.max(1);
+        let Some(tab) = self.tabs.get(tab_idx) else {
+            return false;
+        };
+        let Some(panel) = tab.video_panel.as_ref() else {
+            return false;
+        };
+        let display_sr = Self::editor_display_sample_rate_for_tab(tab, out_sr).max(1) as f64;
+        let offset = tab.video_offset_secs;
+        let samples_len = tab.samples_len;
+        let times = panel.frame_times.clone();
+        let rate = Self::video_frame_rate_for_tab(tab);
+        let playhead = self.editor_playhead_display_sample(tab_idx);
+        let secs = playhead as f64 / display_sr + offset;
+        let Some(target) =
+            crate::video::timecode::step_frame_secs(times.as_deref(), rate, secs, delta)
+        else {
+            return false;
+        };
+        if self.playback_is_playing_now() || self.cancel_pending_video_play_start() {
+            self.audio.stop();
+            self.playback_sync_state_snapshot();
+        }
+        // Round up: the first sample at or after the picture's start, so the
+        // panel (which shows the last picture that has started) shows it.
+        const PTS_ROUNDING_SLACK: f64 = 1.0e-7;
+        let display = ((target - offset) * display_sr - PTS_ROUNDING_SLACK)
+            .ceil()
+            .max(0.0) as usize;
+        let display = display.min(samples_len.saturating_sub(1));
+        self.editor_seek_display_sample(tab_idx, display);
+        true
+    }
+
     pub(super) fn video_source_for_path(&self, path: &Path) -> Option<(PathBuf, f64)> {
         /// A chain longer than this is a cycle, not a history.
         const MAX_VIRTUAL_CHAIN: usize = 16;
@@ -511,22 +564,27 @@ impl WavesPreviewer {
                         panel.seeking = false;
                     }
                     for (pts, image) in frames {
-                        // Keep the ring sorted and free of duplicates without
-                        // a sort: frames arrive in presentation order.
-                        if panel.ring.back().map(|(back, _)| *back >= pts) == Some(true) {
-                            continue;
-                        }
-                        panel.ring.push_back((pts, image));
+                        insert_ring_frame(&mut panel.ring, pts, image);
                     }
                     let ring_capacity = perf
                         .video_decode_ahead_frames_for_fps(panel.info.nominal_fps)
                         .max(2)
                         * 2;
+                    // Evict from whichever end is further from what was asked
+                    // for: during playback that is the oldest picture, after a
+                    // step back it is the newest -- never the one just sought.
+                    let wanted = panel.requested_secs;
                     while panel.ring.len() > ring_capacity
                         || (panel.ring.len() > 1
                             && panel.ring_bytes() > perf.video_ring_memory_bytes())
                     {
-                        panel.ring.pop_front();
+                        let front = panel.ring.front().map(|(t, _)| *t).unwrap_or(wanted);
+                        let back = panel.ring.back().map(|(t, _)| *t).unwrap_or(wanted);
+                        if back - wanted > wanted - front && back > wanted {
+                            panel.ring.pop_back();
+                        } else {
+                            panel.ring.pop_front();
+                        }
                     }
                     repaint = true;
                 }
@@ -546,6 +604,34 @@ impl WavesPreviewer {
             .values_mut()
             .find(|video| video.id == tab_id)
             .map(|video| &mut video.panel)
+    }
+}
+
+/// Put a decoded picture into the ring, keeping it sorted and free of
+/// duplicates. Pictures from one request arrive in presentation order, so
+/// this is nearly always a push at the back -- but a backward seek that lands
+/// just before the ring (one frame step back) is not "outside" it, keeps the
+/// ring, and delivers a picture older than all of it. Dropping that picture
+/// would leave the panel with nothing it may show at the playhead.
+fn insert_ring_frame(
+    ring: &mut std::collections::VecDeque<(f64, Arc<egui::ColorImage>)>,
+    pts: f64,
+    image: Arc<egui::ColorImage>,
+) {
+    // Two times this close are the same picture (a container tick apart).
+    const SAME_PICTURE_SECS: f64 = 1.0e-6;
+    match ring.back() {
+        None => ring.push_back((pts, image)),
+        Some((back, _)) if pts > *back + SAME_PICTURE_SECS => ring.push_back((pts, image)),
+        _ => {
+            let at = ring.partition_point(|(t, _)| *t < pts - SAME_PICTURE_SECS);
+            let duplicate = ring
+                .get(at)
+                .is_some_and(|(t, _)| (*t - pts).abs() <= SAME_PICTURE_SECS);
+            if !duplicate {
+                ring.insert(at, (pts, image));
+            }
+        }
     }
 }
 
@@ -1222,4 +1308,22 @@ mod tests {
         panel.ring.push_back(frame(10.0 - 1.0 / 30.0));
         assert!(video_prebuffer_ready(&panel, 10.08));
     }
+
+    #[test]
+    fn a_picture_older_than_the_ring_is_kept_in_order() {
+        use std::collections::VecDeque;
+        let img = || Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::BLACK));
+        let mut ring: VecDeque<(f64, Arc<egui::ColorImage>)> = VecDeque::new();
+        for pts in [1.0 / 24.0, 2.0 / 24.0] {
+            insert_ring_frame(&mut ring, pts, img());
+        }
+        // One step back: the first picture arrives after the ring was kept.
+        insert_ring_frame(&mut ring, 0.0, img());
+        // And the run it starts re-sends pictures the ring already holds.
+        insert_ring_frame(&mut ring, 1.0 / 24.0, img());
+        insert_ring_frame(&mut ring, 3.0 / 24.0, img());
+        let times: Vec<f64> = ring.iter().map(|(t, _)| *t).collect();
+        assert_eq!(times, vec![0.0, 1.0 / 24.0, 2.0 / 24.0, 3.0 / 24.0]);
+    }
+
 }

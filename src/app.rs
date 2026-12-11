@@ -926,6 +926,9 @@ pub struct WavesPreviewer {
     /// (prefs; on by default). Display only: a row that failed is still
     /// treated as failed everywhere else.
     list_hide_decode_errors: bool,
+    /// How the video panel, the viewer and the frame-step toasts say where a
+    /// video is (prefs).
+    video_time_display: crate::video::VideoTimeDisplay,
     suppress_list_enter: bool,
     list_has_focus: bool,
     /// Set on a frame the list moved its selection with an arrow key, read on

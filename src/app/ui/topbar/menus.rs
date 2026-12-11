@@ -460,6 +460,43 @@ impl WavesPreviewer {
                     }
                 }
             });
+            ui.menu_button("Video", |ui| {
+                // O(1): the active tab only, never the list.
+                let video_tab = self
+                    .active_tab
+                    .filter(|_| self.is_editor_workspace_active())
+                    .and_then(|idx| self.tabs.get(idx))
+                    .filter(|tab| tab.video_panel.is_some())
+                    .map(|tab| tab.tab_id);
+                if ui
+                    .add_enabled(
+                        video_tab.is_some(),
+                        egui::Button::new("Open Picture Window").shortcut_text("Shift+V"),
+                    )
+                    .on_disabled_hover_text("Open a video in the editor first")
+                    .clicked()
+                {
+                    if let Some(tab_id) = video_tab {
+                        self.open_detached_video_for_tab(tab_id, ctx);
+                    }
+                    ui.close();
+                }
+                ui.label(
+                    RichText::new("In the editor or the picture window:\n, / .  step one frame (Shift: ten)\nF or double-click  full screen")
+                        .small()
+                        .weak(),
+                );
+                ui.separator();
+                ui.label("Show time as");
+                let mut display = self.video_time_display;
+                for option in crate::video::VideoTimeDisplay::ALL {
+                    ui.radio_value(&mut display, option, option.label());
+                }
+                if display != self.video_time_display {
+                    self.video_time_display = display;
+                    self.save_prefs();
+                }
+            });
             if ui.button("Plugin Manager...").clicked() {
                 self.show_plugin_manager = true;
                 ui.close();

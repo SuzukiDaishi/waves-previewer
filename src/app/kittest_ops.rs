@@ -3570,6 +3570,17 @@ impl super::WavesPreviewer {
         self.tabs.get(idx)?.video_panel.as_ref()?.shown_pts
     }
 
+    /// How many pictures the active tab's video index holds, once the
+    /// worker has opened it.
+    pub fn test_active_video_frame_count(&self) -> Option<usize> {
+        let idx = self.active_tab?;
+        Some(self.tabs.get(idx)?.video_panel.as_ref()?.frame_times.as_ref()?.len())
+    }
+
+    pub fn test_video_time_display(&self) -> crate::video::VideoTimeDisplay {
+        self.video_time_display
+    }
+
     pub fn test_detached_video_tab_id(&self) -> Option<u64> {
         self.detached_video_tab_id
     }

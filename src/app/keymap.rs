@@ -111,10 +111,16 @@ pub enum Action {
     EditorViewPageForward,
     EditorCancelPreview,
     EditorApplyTool,
+    EditorFrameBack,
+    EditorFrameForward,
+    EditorFrameBack10,
+    EditorFrameForward10,
+    EditorOpenVideoViewer,
 }
 
 /// Modifier sets used by the table (const-friendly subset of `egui::Modifiers`).
-/// `Shift` never appears in the built-in table but is accepted for rebinds.
+/// A built-in `Shift` chord shares its key with a bare one, so its handler
+/// must consume it first (egui matches the bare chord with Shift held too).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Mods {
     None,
@@ -683,6 +689,56 @@ pub const KEYMAP: &[KeyBinding] = &[
         chord: Some((Mods::Command, Key::Enter)),
         keys_label: "",
         desc: "Apply the active tool's settings",
+        dispatch: Dispatch::Table,
+    },
+    KeyBinding {
+        action: Action::EditorFrameBack,
+        context: KeyContext::Editor,
+        category: KeyCategory::Navigation,
+        detail: "",
+        chord: Some((Mods::None, Key::Comma)),
+        keys_label: "",
+        desc: "Video: step back one frame (pauses)",
+        dispatch: Dispatch::Table,
+    },
+    KeyBinding {
+        action: Action::EditorFrameForward,
+        context: KeyContext::Editor,
+        category: KeyCategory::Navigation,
+        detail: "",
+        chord: Some((Mods::None, Key::Period)),
+        keys_label: "",
+        desc: "Video: step forward one frame (pauses)",
+        dispatch: Dispatch::Table,
+    },
+    KeyBinding {
+        action: Action::EditorFrameBack10,
+        context: KeyContext::Editor,
+        category: KeyCategory::Navigation,
+        detail: "",
+        chord: Some((Mods::Shift, Key::Comma)),
+        keys_label: "",
+        desc: "Video: step back ten frames",
+        dispatch: Dispatch::Table,
+    },
+    KeyBinding {
+        action: Action::EditorFrameForward10,
+        context: KeyContext::Editor,
+        category: KeyCategory::Navigation,
+        detail: "",
+        chord: Some((Mods::Shift, Key::Period)),
+        keys_label: "",
+        desc: "Video: step forward ten frames",
+        dispatch: Dispatch::Table,
+    },
+    KeyBinding {
+        action: Action::EditorOpenVideoViewer,
+        context: KeyContext::Editor,
+        category: KeyCategory::Navigation,
+        detail: "",
+        chord: Some((Mods::Shift, Key::V)),
+        keys_label: "",
+        desc: "Video: open the picture in its own window",
         dispatch: Dispatch::Table,
     },
     KeyBinding {

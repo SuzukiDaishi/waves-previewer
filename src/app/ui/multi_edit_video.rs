@@ -30,6 +30,7 @@ impl WavesPreviewer {
             .video_panels
             .retain(|track_id, _| windows.iter().any(|(id, _, _)| id == track_id));
         let playing = self.multi_edit_is_playing(&doc_id);
+        let max_box = self.perf.video_viewer_max_box();
         for (track_id, title, target) in windows {
             let viewport_id = Self::multi_edit_video_viewport_id(&doc_id, &track_id);
             let builder = egui::ViewportBuilder::default()
@@ -55,6 +56,7 @@ impl WavesPreviewer {
                             rect.shrink(2.0),
                             panel.info.aspect(),
                             ui.ctx().pixels_per_point(),
+                            max_box,
                         );
                         Self::paint_video_surface(
                             ui,
@@ -62,7 +64,7 @@ impl WavesPreviewer {
                             panel,
                             rect,
                             secs,
-                            false,
+                            super::editor::VideoSurfaceLabels::None,
                             "multi_edit_video",
                         );
                     });

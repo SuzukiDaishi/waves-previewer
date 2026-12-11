@@ -910,6 +910,21 @@ impl PerfProfile {
             PerfTier::High => 2,
         }
     }
+
+    /// The largest picture the detached video viewer asks the decoder for,
+    /// as (long edge, short edge) in pixels. Every frame in the read-ahead
+    /// ring is this size, so the cap is what bounds the ring's memory and the
+    /// scaler's time per frame: 1080p everywhere, UHD only where the machine
+    /// has the cores to scale it at the frame rate.
+    pub fn video_viewer_max_box(&self) -> (u32, u32) {
+        if self.software_renderer() {
+            return (1280, 720);
+        }
+        match self.tier {
+            PerfTier::Low | PerfTier::Normal => (1920, 1080),
+            PerfTier::High => (3840, 2160),
+        }
+    }
 }
 
 fn tier_for_cores(cores: usize) -> PerfTier {

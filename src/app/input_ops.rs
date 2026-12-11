@@ -416,6 +416,18 @@ impl super::WavesPreviewer {
                             );
                         }
                     }
+                    // Shift+V before the bare-V virtual trim below, and only
+                    // on a tab with a picture: elsewhere Shift+V stays what it
+                    // always was.
+                    let has_video = self
+                        .tabs
+                        .get(tab_idx)
+                        .is_some_and(|t| t.video_panel.is_some());
+                    if has_video && self.keymap_consume(ctx, Action::EditorOpenVideoViewer) {
+                        if let Some(tab_id) = self.tabs.get(tab_idx).map(|t| t.tab_id) {
+                            self.open_detached_video_for_tab(tab_id, ctx);
+                        }
+                    }
                     if audio_visible {
                         if self.keymap_consume(ctx, Action::EditorTrimSelection)
                             && !self.editor_apply_busy_toast_for_tab(tab_idx)
@@ -500,6 +512,19 @@ impl super::WavesPreviewer {
                                     super::types::ToastSeverity::Info,
                                     "Muted selection (Ctrl+Z to undo)",
                                 );
+                            }
+                        }
+                    }
+                    if has_video {
+                        // The ten-frame chords first, for the same reason.
+                        for (action, delta) in [
+                            (Action::EditorFrameBack10, -10),
+                            (Action::EditorFrameForward10, 10),
+                            (Action::EditorFrameBack, -1),
+                            (Action::EditorFrameForward, 1),
+                        ] {
+                            if self.keymap_consume(ctx, action) {
+                                self.editor_step_video_frames(tab_idx, delta);
                             }
                         }
                     }

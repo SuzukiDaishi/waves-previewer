@@ -2233,9 +2233,9 @@ impl crate::app::WavesPreviewer {
         panel: &mut VideoPanelState,
         rect: egui::Rect,
         video_secs: f64,
-        show_labels: bool,
+        labels: VideoSurfaceLabels,
         surface_key: &'static str,
-    ) {
+    ) -> bool {
         use crate::app::render::video_panel;
 
         let painter = ui.painter();
@@ -2321,24 +2321,52 @@ impl crate::app::WavesPreviewer {
             );
         }
 
-        if show_labels {
-            painter.text(
-                rect.left_top() + egui::vec2(4.0, 2.0),
-                egui::Align2::LEFT_TOP,
-                "VIDEO",
-                label_font.clone(),
-                label_col,
-            );
-            if let Some(pts) = panel.shown_pts {
-                let mins = (pts / 60.0).floor().max(0.0) as u64;
-                let secs = (pts - mins as f64 * 60.0).max(0.0);
+        let mut cycle_clicked = false;
+        let time_text = |display: crate::video::VideoTimeDisplay| {
+            panel
+                .shown_pts
+                .map(|pts| display.format(pts, panel.info.frame_rate))
+        };
+        match labels {
+            VideoSurfaceLabels::None => {}
+            VideoSurfaceLabels::Strip(display) => {
                 painter.text(
-                    rect.right_bottom() + egui::vec2(-4.0, -2.0),
-                    egui::Align2::RIGHT_BOTTOM,
-                    format!("{mins}:{secs:05.2}"),
-                    label_font,
+                    rect.left_top() + egui::vec2(4.0, 2.0),
+                    egui::Align2::LEFT_TOP,
+                    "VIDEO",
+                    label_font.clone(),
                     label_col,
                 );
+                if let Some(text) = time_text(display) {
+                    let text_rect = painter.text(
+                        rect.right_bottom() + egui::vec2(-4.0, -2.0),
+                        egui::Align2::RIGHT_BOTTOM,
+                        text,
+                        label_font,
+                        label_col,
+                    );
+                    cycle_clicked = Self::video_time_label_clicked(
+                        ui,
+                        text_rect.expand(2.0),
+                        (surface_key, tab_id, "time"),
+                    );
+                }
+            }
+            VideoSurfaceLabels::Overlay(display) => {
+                if let Some(text) = time_text(display) {
+                    let font = egui::FontId::monospace(15.0);
+                    let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
+                    let pad = egui::vec2(8.0, 4.0);
+                    let size = galley.size() + pad * 2.0;
+                    let bg = egui::Rect::from_min_size(
+                        rect.right_bottom() - size - egui::vec2(12.0, 12.0),
+                        size,
+                    );
+                    painter.rect_filled(bg, 4.0, Color32::from_black_alpha(170));
+                    painter.galley(bg.min + pad, galley, Color32::WHITE);
+                    cycle_clicked =
+                        Self::video_time_label_clicked(ui, bg, (surface_key, tab_id, "time"));
+                }
             }
         }
 
@@ -2346,6 +2374,16 @@ impl crate::app::WavesPreviewer {
             ui.interact(rect, egui::Id::new((surface_key, tab_id)), Sense::hover())
                 .on_hover_text(reason);
         }
+        cycle_clicked
+    }
+
+    /// The time readout on a picture is a button that cycles how time is
+    /// shown (Timecode, Seconds, Frames).
+    fn video_time_label_clicked(ui: &egui::Ui, rect: egui::Rect, id: impl std::hash::Hash) -> bool {
+        ui.interact(rect, egui::Id::new(id), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Click: show time as timecode, seconds or frame number")
+            .clicked()
     }
 
     /// Draw the video frame column at the left of the mini meter strip and
@@ -2362,6 +2400,7 @@ impl crate::app::WavesPreviewer {
         inner: egui::Rect,
         gap: f32,
         video_secs: f64,
+        time_display: crate::video::VideoTimeDisplay,
     ) -> f32 {
         use crate::app::render::video_panel;
         use crate::app::types::VideoPanelStatus;
@@ -2386,15 +2425,17 @@ impl crate::app::WavesPreviewer {
         // pixel of window resize does not throw away every cached frame.
         panel.wanted_box_px =
             video_panel::frame_box_px(column.shrink(2.0), aspect, ui.ctx().pixels_per_point());
-        Self::paint_video_surface(
+        if Self::paint_video_surface(
             ui,
             tab_id,
             panel,
             column,
             video_secs,
-            true,
+            VideoSurfaceLabels::Strip(time_display),
             "editor_video_panel",
-        );
+        ) {
+            panel.time_display_cycle_requested = true;
+        }
 
         let button_rect = egui::Rect::from_min_size(
             egui::pos2(column.right() - 22.0, column.top() + 2.0),
@@ -2439,6 +2480,7 @@ impl crate::app::WavesPreviewer {
         spectrum_interval_secs: f64,
         layout: Option<&[Option<crate::audio_channels::SpeakerPos>]>,
         hrtf_active: bool,
+        video_time_display: crate::video::VideoTimeDisplay,
     ) {
         use crate::app::render::mini_meter;
 
@@ -2476,7 +2518,15 @@ impl crate::app::WavesPreviewer {
         let strip_gap = 8.0;
         let full_inner = rect.shrink(strip_pad);
         let video_reserved_w =
-            Self::draw_editor_video_panel(ui, tab, &painter, full_inner, strip_gap, video_secs);
+            Self::draw_editor_video_panel(
+                ui,
+                tab,
+                &painter,
+                full_inner,
+                strip_gap,
+                video_secs,
+                video_time_display,
+            );
 
         // Bound after the video panel so its `&mut tab` does not collide with
         // the borrow of `tab.ch_samples` this holds for the rest of the strip.
@@ -3625,6 +3675,7 @@ impl crate::app::WavesPreviewer {
         let editor_scroll_source = self.scroll_source_for(UiSurface::Editor);
         let mini_meter_spectrum_interval_secs =
             self.perf.mini_meter_spectrum_interval().as_secs_f64();
+        let video_time_display = self.video_time_display;
         // Object audio's samples are read-only (`media_kind`). The list's
         // metadata can arrive after the tab opened, so this is checked here
         // as well as on open -- a lookup, not a read.
@@ -8776,7 +8827,16 @@ impl crate::app::WavesPreviewer {
                     // Playhead time label
                     let sr_f = sr_ctx.max(1.0);
                     let pos_time = (pos as f32) / sr_f;
-                    let label = crate::app::helpers::format_time_s(pos_time);
+                    let mut label = crate::app::helpers::format_time_s(pos_time);
+                    // A video says which picture as well, in the chosen
+                    // form; seconds alone would only repeat the label.
+                    if video_time_display != crate::video::VideoTimeDisplay::Seconds {
+                        if let Some(rate) = Self::video_frame_rate_for_tab(tab) {
+                            let secs = pos as f64 / f64::from(sr_f) + tab.video_offset_secs;
+                            label.push_str("  ");
+                            label.push_str(&video_time_display.format(secs, Some(rate)));
+                        }
+                    }
                     let fid = TextStyle::Monospace.resolve(ui.style());
                     let text_pos = egui::pos2(x + 6.0, rect.top() + 2.0);
                     painter.text(text_pos, egui::Align2::LEFT_TOP, label, fid, Color32::from_rgb(180, 200, 220));
@@ -9415,6 +9475,7 @@ impl crate::app::WavesPreviewer {
                             mini_meter_spectrum_interval_secs,
                             mini_meter_layout.as_deref(),
                             hrtf_active_path.as_deref() == Some(tab.path.as_path()),
+                            video_time_display,
                         );
                     });
                     video_request = Some((video_secs, playing));
@@ -9606,6 +9667,14 @@ impl crate::app::WavesPreviewer {
         if popout_requested {
             let tab_id = self.tabs[tab_idx].tab_id;
             self.open_detached_video_for_tab(tab_id, ctx);
+        }
+        let cycle_time_display = self
+            .tabs
+            .get_mut(tab_idx)
+            .and_then(|tab| tab.video_panel.as_mut())
+            .is_some_and(|panel| std::mem::take(&mut panel.time_display_cycle_requested));
+        if cycle_time_display {
+            self.cycle_video_time_display();
         }
         if let Some((secs, playing)) = video_request {
             self.request_video_frame_for_tab(tab_idx, secs, playing);
@@ -9910,4 +9979,15 @@ mod tests {
             assert!(gain.is_finite() && gain > 0.0, "width {width} gave {gain}");
         }
     }
+}
+
+/// What a picture surface draws over the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum VideoSurfaceLabels {
+    /// The picture alone (a Multi Edits window).
+    None,
+    /// The mini meter's small "VIDEO" tag and time readout.
+    Strip(crate::video::VideoTimeDisplay),
+    /// The viewer's larger readout over the bottom-right corner.
+    Overlay(crate::video::VideoTimeDisplay),
 }
