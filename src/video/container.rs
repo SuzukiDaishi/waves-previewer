@@ -76,6 +76,7 @@ pub enum VideoCodec {
     H264,
     H265,
     Vp9,
+    Av1,
     /// Apple ProRes, 422 or 4444. The `mp4` crate drops sample entries it does
     /// not model, so this is recognised from the first sample's own frame
     /// header rather than from `stsd` (see [`VideoContainer::open`]).
@@ -91,6 +92,7 @@ impl VideoCodec {
             VideoCodec::H264 => "H.264",
             VideoCodec::H265 => "HEVC",
             VideoCodec::Vp9 => "VP9",
+            VideoCodec::Av1 => "AV1",
             VideoCodec::ProRes => "ProRes",
             VideoCodec::Unknown => "unknown codec",
         }

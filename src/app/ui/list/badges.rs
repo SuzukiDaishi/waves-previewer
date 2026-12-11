@@ -112,6 +112,26 @@ impl WavesPreviewer {
                         Color32::from_rgb(112, 62, 148),
                         Color32::from_rgb(206, 156, 246),
                     ),
+                    "mkv" => (
+                        "MKV".to_string(),
+                        "Matroska video (audio track only)".to_string(),
+                        Color32::from_rgb(112, 62, 148),
+                        Color32::from_rgb(206, 156, 246),
+                    ),
+                    "webm" => (
+                        "WEBM".to_string(),
+                        "WebM video (audio track only)".to_string(),
+                        Color32::from_rgb(112, 62, 148),
+                        Color32::from_rgb(206, 156, 246),
+                    ),
+                    // Matroska audio is still a container nothing here can
+                    // write, so it reads like the video rows: violet.
+                    "mka" => (
+                        "MKA".to_string(),
+                        "Matroska audio (read only)".to_string(),
+                        Color32::from_rgb(112, 62, 148),
+                        Color32::from_rgb(206, 156, 246),
+                    ),
                     _ => {
                         let upper = if ext.is_empty() {
                             "FILE".to_string()

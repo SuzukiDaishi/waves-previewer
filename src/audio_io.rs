@@ -26,12 +26,68 @@ pub const SUPPORTED_AUDIO_EXTS: &[&str] = &["wav", "aiff", "aif", "flac", "mp3",
 /// MPEG-2 transport streams and go through [`crate::mpegts`] and
 /// [`crate::audio_mpegts`]. Only the audio track is ever played; the picture
 /// is decoded separately, for preview only. See [`crate::media_kind`] for what
-/// the app is and is not allowed to do with one.
-pub const SUPPORTED_VIDEO_EXTS: &[&str] = &["mp4", "mov", "m4v", "3gp", "3g2", "mts", "m2ts"];
+/// the app is and is not allowed to do with one. Matroska (`.mkv`, `.webm`,
+/// `.mka`) plays its audio through Symphonia and its picture through
+/// [`crate::video::container_mkv`]. `.mka` is audio-only Matroska, here
+/// because there is no Matroska writer: like an `.mp4` with no picture it is
+/// a read-only container, edited through a copy of its audio.
+pub const SUPPORTED_VIDEO_EXTS: &[&str] = &[
+    "mp4", "mov", "m4v", "3gp", "3g2", "mts", "m2ts", "mkv", "webm", "mka",
+];
+/// Matroska extensions, whatever is inside.
+pub const MATROSKA_EXTS: &[&str] = &["mkv", "webm", "mka"];
+
+pub fn is_matroska_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| MATROSKA_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+}
+
+/// What a Matroska file's first audio track is, to this build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatroskaAudio {
+    Absent,
+    /// Symphonia's Matroska reader decodes it.
+    Decodable,
+    /// Present, named, not decoded (`Opus UNSUPPORTED`).
+    Unsupported(&'static str),
+}
+
+/// The codec of a Matroska audio track, by `CodecID`: what Symphonia decodes
+/// here, or the name to show for what it does not. AAC stays unsupported
+/// for the same reason as everywhere else (no AAC codec is bundled), and
+/// Symphonia has no Opus decoder.
+pub fn matroska_audio_codec(codec_id: &str) -> MatroskaAudio {
+    match codec_id {
+        "A_FLAC" | "A_VORBIS" | "A_MPEG/L3" => MatroskaAudio::Decodable,
+        id if id.starts_with("A_PCM/") => MatroskaAudio::Decodable,
+        "A_OPUS" => MatroskaAudio::Unsupported("Opus"),
+        id if id.starts_with("A_AAC") => MatroskaAudio::Unsupported("AAC"),
+        "A_AC3" => MatroskaAudio::Unsupported("AC-3"),
+        "A_EAC3" => MatroskaAudio::Unsupported("E-AC-3"),
+        id if id.starts_with("A_DTS") => MatroskaAudio::Unsupported("DTS"),
+        "A_TRUEHD" => MatroskaAudio::Unsupported("TrueHD"),
+        "A_MPEG/L2" | "A_MPEG/L1" => MatroskaAudio::Unsupported("MPEG Layer II"),
+        _ => MatroskaAudio::Unsupported("audio codec"),
+    }
+}
+
+/// Read a Matroska file's track headers and say what its audio is.
+pub fn probe_matroska_audio(path: &Path) -> Result<MatroskaAudio> {
+    let file = std::fs::File::open(path)?;
+    let mkv = matroska_demuxer::MatroskaFile::open(std::io::BufReader::new(file))
+        .map_err(|e| anyhow::anyhow!("matroska: {e}"))?;
+    Ok(mkv
+        .tracks()
+        .iter()
+        .find(|t| t.track_type() == matroska_demuxer::TrackType::Audio)
+        .map(|t| matroska_audio_codec(t.codec_id()))
+        .unwrap_or(MatroskaAudio::Absent))
+}
 /// Every extension the app will list, scan, open and decode.
 pub const SUPPORTED_EXTS: &[&str] = &[
     "wav", "aiff", "aif", "flac", "mp3", "m4a", "ogg", "mp4", "mov", "m4v", "3gp", "3g2", "mts",
-    "m2ts",
+    "m2ts", "mkv", "webm", "mka",
 ];
 pub const EDITOR_PROXY_OVERVIEW_MAX_TOTAL_SAMPLES: usize = 16_384;
 const REMOTE_WAV_PROXY_MAX_WINDOWS: usize = 256;
@@ -2834,6 +2890,29 @@ mod tests {
         joined.sort_unstable();
         all.sort_unstable();
         assert_eq!(joined, all);
+    }
+
+    #[test]
+    fn matroska_audio_decodes_through_symphonia_or_is_named() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_samples/video");
+        for (name, secs) in [("mkv_h264_flac_3s.mkv", 3.0), ("mka_vorbis_2s.mka", 2.0)] {
+            let path = dir.join(name);
+            assert_eq!(
+                super::probe_matroska_audio(&path).expect(name),
+                super::MatroskaAudio::Decodable
+            );
+            let (chans, sr) = super::decode_audio_multi(&path).expect(name);
+            assert_eq!(chans.len(), 2, "{name}");
+            let len = chans[0].len() as f64 / f64::from(sr);
+            assert!((len - secs).abs() < 0.05, "{name}: {len} s");
+            // A 440 Hz sine at ffmpeg's default level: clearly not silence.
+            let peak = chans[0].iter().fold(0f32, |m, v| m.max(v.abs()));
+            assert!(peak > 0.05, "{name}: peak {peak}");
+        }
+        assert_eq!(
+            super::probe_matroska_audio(&dir.join("webm_vp9_opus_3s.webm")).expect("webm"),
+            super::MatroskaAudio::Unsupported("Opus")
+        );
     }
 
     #[test]

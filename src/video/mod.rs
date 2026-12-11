@@ -21,6 +21,7 @@
 
 pub mod annexb;
 pub mod container;
+pub mod container_mkv;
 pub mod frame;
 pub mod h264_sps;
 pub mod hdr;
@@ -220,6 +221,11 @@ pub fn probe_video_stream(path: &Path) -> Result<VideoStreamInfo, VideoOpenError
     if crate::mpegts::is_mpegts_path(path) {
         return ts_stream_info(path).map(|(info, _)| info);
     }
+    if crate::audio_io::is_matroska_path(path) {
+        return container_mkv::probe(path)
+            .map(|(info, _)| info)
+            .map_err(|err| classify_open_error(&err));
+    }
     container::VideoContainer::probe(path).map_err(|err| classify_open_error(&err))
 }
 
@@ -378,10 +384,70 @@ fn open_ts_decoder(path: &Path, head_only: bool) -> Result<Box<dyn VideoDecoder>
     }
 }
 
+/// A Matroska / WebM picture: Media Foundation on Windows (which reads
+/// Matroska itself), else a bundled decoder over [`container_mkv`].
+fn open_mkv_decoder(path: &Path, head_only: bool) -> Result<Box<dyn VideoDecoder>, VideoOpenError> {
+    let (info, track) = container_mkv::probe(path).map_err(|err| classify_open_error(&err))?;
+    #[cfg(windows)]
+    {
+        match decoder_mf::MediaFoundationDecoder::open(path, Rotation::None) {
+            Ok(mut decoder) => {
+                decoder.adopt_container_info(&info);
+                return Ok(Box::new(decoder));
+            }
+            Err(err) => eprintln!(
+                "video: Media Foundation could not open {}: {err:#}",
+                path.display()
+            ),
+        }
+    }
+    if track.encoded {
+        return Err(VideoOpenError::UnsupportedCodec(format!(
+            "{} (compressed or encrypted blocks)",
+            info.codec_label
+        )));
+    }
+    let failed = |err: anyhow::Error| VideoOpenError::Failed(format!("{err:#}"));
+    let index = || -> Result<std::sync::Arc<container_mkv::MkvVideoIndex>, VideoOpenError> {
+        if head_only {
+            container_mkv::MkvVideoIndex::build(
+                path,
+                &track,
+                Some(container_mkv::POSTER_INDEX_FRAMES),
+            )
+            .map(std::sync::Arc::new)
+            .map_err(failed)
+        } else {
+            container_mkv::index_for(path, &track).map_err(failed)
+        }
+    };
+    match info.codec {
+        #[cfg(feature = "video")]
+        VideoCodec::H264 => {
+            let params = track.avc_params().ok_or_else(|| {
+                VideoOpenError::Failed("H.264 track has no avcC in CodecPrivate".to_string())
+            })?;
+            let reader =
+                container_mkv::MkvSampleReader::open(path, &track, index()?).map_err(failed)?;
+            let source = decoder_openh264::MkvH264Source::new(reader, params, info);
+            decoder_openh264::OpenH264Decoder::open_source(Box::new(source))
+                .map(|decoder| Box::new(decoder) as Box<dyn VideoDecoder>)
+                .map_err(failed)
+        }
+        _ => {
+            let _ = index;
+            Err(VideoOpenError::UnsupportedCodec(info.codec_label))
+        }
+    }
+}
+
 /// Open a decoder for `path`, preferring the OS decoder where there is one.
 pub fn open_video_decoder(path: &Path) -> Result<Box<dyn VideoDecoder>, VideoOpenError> {
     if crate::mpegts::is_mpegts_path(path) {
         return open_ts_decoder(path, false);
+    }
+    if crate::audio_io::is_matroska_path(path) {
+        return open_mkv_decoder(path, false);
     }
     // The container is parsed first either way: it is the only source of the
     // duration, frame rate and codec name the UI shows, and on the OpenH264
@@ -452,6 +518,8 @@ pub fn decode_poster_frame(path: &Path, max_dim: u32) -> Option<VideoFrame> {
     // picture would read every file of a folder of camcorder clips end to end.
     let mut decoder = if crate::mpegts::is_mpegts_path(path) {
         open_ts_decoder(path, true).ok()?
+    } else if crate::audio_io::is_matroska_path(path) {
+        open_mkv_decoder(path, true).ok()?
     } else {
         open_video_decoder(path).ok()?
     };
@@ -739,6 +807,28 @@ mod mpegts_tests {
                 "{name}: the picture changes at {jump}, not {movie_second}"
             );
         }
+    }
+
+    #[test]
+    fn a_matroska_h264_track_plays_in_order_and_seeks() {
+        // The Matroska copy of the first three seconds of the sync movie:
+        // the same B-frame H.264, fed from SimpleBlocks instead of `stsz`.
+        let path = fixture("mkv_h264_flac_3s.mkv");
+        let info = probe_video_stream(&path).expect("probe");
+        assert_eq!((info.display_width, info.display_height), (160, 90));
+        let mut decoder = open_video_decoder(&path).expect("decoder");
+        let cancel = AtomicBool::new(false);
+        decoder.seek(-1.0, usize::MAX).expect("seek");
+        let mut frames = Vec::new();
+        while let Some(frame) = decoder.next_frame((64, 36), &cancel).expect("frame") {
+            frames.push((frame.pts_secs, mean_level(&frame.image)));
+        }
+        assert!(frames.len() >= 88, "{} pictures", frames.len());
+        assert!(frames.windows(2).all(|w| w[1].0 > w[0].0), "times must rise");
+        // A seek lands on the picture at or before the target.
+        decoder.seek(2.0, usize::MAX).expect("seek");
+        let frame = decoder.next_frame((64, 36), &cancel).expect("frame").expect("a picture");
+        assert!((frame.pts_secs - 2.0).abs() < 0.04, "landed at {}", frame.pts_secs);
     }
 
     #[test]

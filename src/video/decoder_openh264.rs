@@ -107,6 +107,45 @@ impl H264Source for TsH264Source {
     }
 }
 
+/// A Matroska H.264 track: AVCC samples like an mp4's, parameter sets from
+/// `CodecPrivate`.
+pub struct MkvH264Source {
+    reader: super::container_mkv::MkvSampleReader,
+    params: annexb::ParameterSets,
+    info: VideoStreamInfo,
+}
+
+impl MkvH264Source {
+    pub fn new(
+        reader: super::container_mkv::MkvSampleReader,
+        params: annexb::ParameterSets,
+        info: VideoStreamInfo,
+    ) -> Self {
+        Self {
+            reader,
+            params,
+            info,
+        }
+    }
+}
+
+impl H264Source for MkvH264Source {
+    fn info(&self) -> &VideoStreamInfo {
+        &self.info
+    }
+
+    fn index(&self) -> &SampleIndex {
+        self.reader.index()
+    }
+
+    fn read_annexb(&mut self, id: u32, _position: usize, out: &mut Vec<u8>) -> Result<bool> {
+        let Some(sample) = self.reader.read(id)? else {
+            return Ok(false);
+        };
+        Ok(annexb::sample_to_annexb(sample, &self.params, out))
+    }
+}
+
 pub struct OpenH264Decoder {
     source: Box<dyn H264Source>,
     decoder: openh264::decoder::Decoder,

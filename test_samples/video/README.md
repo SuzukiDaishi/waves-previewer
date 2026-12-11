@@ -59,6 +59,19 @@ AVCHD and Blu-ray write (`-mpegts_m2ts_mode 1`), whatever the extension.
   It must be reported as `NO AUDIO`, and every seek into it must still find
   its picture.
 
+The Matroska files come from the same script:
+
+- `mkv_h264_flac_3s.mkv` is the first three seconds of the sync movie at
+  160x90 (H.264 with B-frames) and a 440 Hz FLAC tone. Both streams decode on
+  every OS (the picture through the `video` feature off Windows): pictures in
+  order, seeks landing on the picture at the target.
+- `webm_vp9_opus_3s.webm` is the same picture as VP9 with Opus audio. The row
+  says `Opus UNSUPPORTED` and plays on a silent timeline; the picture shows
+  only through the `vp9` feature or Media Foundation, and is otherwise
+  `no preview (VP9)`.
+- `mka_vorbis_2s.mka` is two seconds of a 440 Hz Vorbis tone with no picture:
+  a read-only audio row.
+
 Regenerate all of these files from the repository root with:
 
 ```powershell

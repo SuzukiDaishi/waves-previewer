@@ -596,6 +596,12 @@ fn no_audio_video_meta(path: &PathBuf, allow_video_poster: bool) -> Option<FileM
             TsAudioPresence::Absent => (false, None),
             TsAudioPresence::Unsupported(codec) => (true, Some(codec)),
         }
+    } else if audio_io::is_matroska_path(path) {
+        match audio_io::probe_matroska_audio(path).ok()? {
+            audio_io::MatroskaAudio::Decodable => return None,
+            audio_io::MatroskaAudio::Absent => (false, None),
+            audio_io::MatroskaAudio::Unsupported(codec) => (true, Some(codec)),
+        }
     } else {
         let has_audio_track = audio_io::probe_isobmff_audio_track(path).ok()?;
         let unsupported = has_audio_track && audio_io::isobmff_aac_audio_unsupported(path);
@@ -605,7 +611,12 @@ fn no_audio_video_meta(path: &PathBuf, allow_video_poster: bool) -> Option<FileM
     if has_audio_track && !audio_track_unsupported {
         return None;
     }
-    let video = crate::video::probe_video_stream(path).ok()?;
+    // An audio-only container (`.mka`) whose codec is not decoded here still
+    // gets a row that names it, just with no picture.
+    let video = crate::video::probe_video_stream(path).ok();
+    if video.is_none() && !audio_track_unsupported {
+        return None;
+    }
     let file_meta = std::fs::metadata(path).ok();
     Some(FileMeta {
         audio_track_absent: !has_audio_track,
@@ -617,8 +628,11 @@ fn no_audio_video_meta(path: &PathBuf, allow_video_poster: bool) -> Option<FileM
         bits_per_sample: 0,
         sample_value_kind: SampleValueKind::Unknown,
         bit_rate_bps: None,
-        duration_secs: (video.duration_secs.is_finite() && video.duration_secs > 0.0)
-            .then_some(video.duration_secs as f32),
+        duration_secs: video
+            .as_ref()
+            .map(|video| video.duration_secs)
+            .filter(|secs| secs.is_finite() && *secs > 0.0)
+            .map(|secs| secs as f32),
         total_frames: None,
         rms_db: None,
         peak_db: None,
@@ -639,7 +653,9 @@ fn no_audio_video_meta(path: &PathBuf, allow_video_poster: bool) -> Option<FileM
         marker_fracs: Vec::new(),
         loop_frac: None,
         object_audio: None,
-        video: Some(std::sync::Arc::new(crate::video::VideoSummary::from_info(&video))),
+        video: video
+            .as_ref()
+            .map(|video| std::sync::Arc::new(crate::video::VideoSummary::from_info(video))),
         decode_error: None,
     })
 }

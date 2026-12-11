@@ -29,7 +29,7 @@ encoding_rs = "0.8"
 rustc-hash = "2"
 ndarray = "0.17"
 rand = "0.9"
-symphonia = { version = "0.5.5", default-features = false, features = ["wav", "aiff", "pcm", "mp3", "isomp4", "alac", "ogg", "vorbis", "flac"] }
+symphonia = { version = "0.5.5", default-features = false, features = ["wav", "aiff", "pcm", "mp3", "isomp4", "alac", "ogg", "vorbis", "flac", "mkv"] }
 flacenc = { version = "0.4", default-features = false }
 md-5 = "0.10"
 sha2 = "0.10"
@@ -37,6 +37,8 @@ same-file = "1.0"
 id3 = "1.17.0"
 mp4ameta = "0.13"
 mp4 = "0.14"
+# Matroska / WebM picture demux for preview. Pure Rust, no dependencies.
+matroska-demuxer = "0.8"
 vorbis_rs = "0.5.5"
 bytes = "1.11.1"
 base64 = "0.22"

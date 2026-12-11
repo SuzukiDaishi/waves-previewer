@@ -47,6 +47,49 @@ impl ParameterSets {
         self.sps.is_empty() && self.pps.is_empty()
     }
 
+    /// Parse an `AVCDecoderConfigurationRecord` (the body of an `avcC` box,
+    /// or a Matroska track's `CodecPrivate`). `None` when it is truncated.
+    pub fn from_avcc(record: &[u8]) -> Option<Self> {
+        let length_size_minus_one = *record.get(4)?;
+        let mut at = 5usize;
+        let read_sets = |count: usize, at: &mut usize| -> Option<Vec<Vec<u8>>> {
+            let mut sets = Vec::with_capacity(count);
+            for _ in 0..count {
+                let len = usize::from(u16::from_be_bytes([*record.get(*at)?, *record.get(*at + 1)?]));
+                *at += 2;
+                sets.push(record.get(*at..*at + len)?.to_vec());
+                *at += len;
+            }
+            Some(sets)
+        };
+        let sps_count = usize::from(*record.get(at)? & 0x1F);
+        at += 1;
+        let sps = read_sets(sps_count, &mut at)?;
+        let pps_count = usize::from(*record.get(at)?);
+        at += 1;
+        let pps = read_sets(pps_count, &mut at)?;
+        Some(Self::new(length_size_minus_one, sps, pps))
+    }
+
+    /// Whether a length-prefixed sample holds an IDR slice.
+    pub fn sample_has_idr(&self, sample: &[u8]) -> bool {
+        let size = self.length_size.clamp(1, 4);
+        let mut at = 0usize;
+        while at + size < sample.len() {
+            let len = sample[at..at + size]
+                .iter()
+                .fold(0usize, |acc, b| (acc << 8) | usize::from(*b));
+            let Some(&header) = sample.get(at + size) else {
+                return false;
+            };
+            if header & 0x1F == NAL_TYPE_IDR {
+                return true;
+            }
+            at = at.saturating_add(size).saturating_add(len);
+        }
+        false
+    }
+
     /// SPS and PPS as one Annex-B blob, to hand a decoder before the first
     /// frame of a GOP.
     pub fn to_annexb(&self) -> Vec<u8> {

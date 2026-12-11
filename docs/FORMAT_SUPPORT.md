@@ -1,6 +1,6 @@
 # フォーマット別対応マトリクス (FORMAT_SUPPORT)
 
-最終更新: 2026-12-11 (動画: MTS/M2TS・ProRes・ポップアウト・Multi Edits・映像メタデータ列を反映)
+最終更新: 2026-12-11 (動画: MTS/M2TS・ProRes・ポップアウト・Multi Edits・映像メタデータ列・HDR・Matroska を反映)
 
 NeoWaves が扱う音声フォーマットごとの、デコード / エンコード / メタ情報
 (loop marker・marker・BPM・artwork 等) の対応状況と、
@@ -9,7 +9,8 @@ NeoWaves が扱う音声フォーマットごとの、デコード / エンコ�
 対応拡張子の一覧は `src/audio_io.rs` に一元化されている:
 
 - `SUPPORTED_AUDIO_EXTS` = `wav / aiff / aif / flac / mp3 / m4a / ogg`
-- `SUPPORTED_VIDEO_EXTS` = `mp4 / mov / m4v / 3gp / 3g2 / mts / m2ts`
+- `SUPPORTED_VIDEO_EXTS` = `mp4 / mov / m4v / 3gp / 3g2 / mts / m2ts / mkv / webm / mka`
+  (`.mka` は映像を持たないが、書き出せない読み込み専用コンテナなのでこちらに置く)
   (`.mts` / `.m2ts` は先頭がトランスポートストリームのときだけ行になる。§1 の下を参照)
 - `SUPPORTED_EXTS` = 上記の合算 (読み込みの窓口)
 - `is_encodable_extension` = **書き出せる**拡張子 = 音声のみ
@@ -59,6 +60,8 @@ Media Foundation、`src/audio_mf.rs`）。借りられる環境では mp4 / m4a 
 | MP4 / MOV / M4V / 3GP / 3G2 (音声) | AAC は OS デコーダー / それ以外は symphonia | **非対応 (読み込み専用)** | ALAC / QuickTime PCM は symphonia。OS デコーダーの無い環境の AAC のみ `AAC UNSUPPORTED`＋無音タイムライン |
 | MP4 / MOV / M4V / 3GP / 3G2 (映像) | ProRes 422/4444: 全 OS で内蔵 (`oxideav-prores`) / Windows: Media Foundation / `video` feature: openh264 (H.264 のみ) | 非対応 | プレビュー専用 (Mini Meter・ポップアウトビューア・リストのサムネイル・Multi Edits の映像トラック) |
 | MTS / M2TS (映像) | Windows: Media Foundation / `video` feature: openh264 (プログレッシブの H.264 のみ。Windows では Media Foundation が開けなかったときの代わり) | 非対応 | 音声 (AC-3 / LPCM) は全 OS で再生。openh264 の経路は開くときにファイル全体を一度読んで索引を作る (`video/ts_source.rs`、パスごとに 4 件までキャッシュ)。サムネイルは先頭 32 MB だけを読む。インターレース (AVCHD の 1080i) と HEVC は Windows 以外では `no preview`。解像度とピクセルアスペクトは SPS から読む |
+| MKV / WebM / MKA (音声) | symphonia (`mkv`): FLAC / Vorbis / MP3 / PCM | **非対応 (読み込み専用)** | Opus・AAC・AC-3・E-AC-3・DTS・TrueHD は `<codec> UNSUPPORTED` と表示して無音タイムラインで映像を再生する (`audio_io::probe_matroska_audio`)。Opus はデコーダーが libopus (C) しかないため入れていない |
+| MKV / WebM (映像) | Windows: Media Foundation / `video` feature: openh264 (H.264) | 非対応 | デマルチプレクサは `matroska-demuxer` (純 Rust、`video/container_mkv.rs`)。索引は開くときにファイル全体を一度読んで作る (パスごとに 4 件までキャッシュ)。サムネイルは先頭 240 枚分だけを読む。ContentEncoding (圧縮・暗号化) のあるトラックは `no preview` |
 
 ### 1.1 WAV 読み込みの受理範囲
 

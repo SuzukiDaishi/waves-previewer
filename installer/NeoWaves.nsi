@@ -305,6 +305,9 @@ FunctionEnd
   !insertmacro ${OP} ".m4v"
   !insertmacro ${OP} ".3gp"
   !insertmacro ${OP} ".3g2"
+  !insertmacro ${OP} ".mkv"
+  !insertmacro ${OP} ".webm"
+  !insertmacro ${OP} ".mka"
   !insertmacro ${OP} ".nwsess"
 !macroend
 
@@ -416,7 +419,7 @@ SectionEnd
 
 LangString DESC_SecCore        ${LANG_ENGLISH} "${APP_NAME} and the licence notices for everything it ships."
 LangString DESC_SecDesktopIcon ${LANG_ENGLISH} "Put a ${APP_SHORT} shortcut on the desktop."
-LangString DESC_SecFileAssoc   ${LANG_ENGLISH} "Open .wav / .aiff / .flac / .mp3 / .m4a / .ogg / .mp4 / .mov / .m4v / .3gp / .3g2 / .nwsess with ${APP_SHORT} by default."
+LangString DESC_SecFileAssoc   ${LANG_ENGLISH} "Open .wav / .aiff / .flac / .mp3 / .m4a / .ogg / .mp4 / .mov / .m4v / .3gp / .3g2 / .mkv / .webm / .mka / .nwsess with ${APP_SHORT} by default."
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore}        $(DESC_SecCore)

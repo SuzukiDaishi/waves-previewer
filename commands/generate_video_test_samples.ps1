@@ -207,6 +207,36 @@ Invoke-MpegTsFixture "mts_no_audio.mts" @(
     "-an"
 )
 
+# Matroska: the first three seconds of the sync movie, small, as H.264 + FLAC
+# (both decoded here) and as VP9 + Opus (the picture needs the `vp9` feature
+# or Media Foundation; Opus is named, never decoded), plus audio-only Vorbis.
+$matroskaOutputs = @()
+function Invoke-MatroskaFixture([string]$Name, [string[]]$Arguments) {
+    $path = Join-Path $resolvedOutput $Name
+    & $ffmpeg @("-hide_banner", "-loglevel", "error", "-y") @Arguments @("-bitexact", $path)
+    if ($LASTEXITCODE -ne 0) {
+        throw "ffmpeg failed while creating $path"
+    }
+    $script:matroskaOutputs += $path
+}
+$matroskaTone = "sine=frequency=440:sample_rate=48000:duration=3"
+Invoke-MatroskaFixture "mkv_h264_flac_3s.mkv" @(
+    "-i", $withAudio, "-f", "lavfi", "-i", $matroskaTone,
+    "-t", "3", "-map", "0:v", "-map", "1:a", "-vf", "scale=160:90",
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "35", "-pix_fmt", "yuv420p",
+    "-c:a", "flac", "-ac", "2"
+)
+Invoke-MatroskaFixture "webm_vp9_opus_3s.webm" @(
+    "-i", $withAudio, "-f", "lavfi", "-i", $matroskaTone,
+    "-t", "3", "-map", "0:v", "-map", "1:a", "-vf", "scale=160:90",
+    "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "50", "-deadline", "good", "-cpu-used", "8",
+    "-c:a", "libopus", "-b:a", "32k"
+)
+Invoke-MatroskaFixture "mka_vorbis_2s.mka" @(
+    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+    "-c:a", "libvorbis", "-ac", "2"
+)
+
 Write-Host "Created deterministic video fixtures:"
 Write-Host "  $withAudio"
 Write-Host "  $withoutAudio"
@@ -215,4 +245,7 @@ foreach ($proresPath in $proresOutputs) {
 }
 foreach ($mpegTsPath in $mpegTsOutputs) {
     Write-Host "  $mpegTsPath"
+}
+foreach ($matroskaPath in $matroskaOutputs) {
+    Write-Host "  $matroskaPath"
 }

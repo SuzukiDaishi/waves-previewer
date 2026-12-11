@@ -402,6 +402,13 @@ impl super::WavesPreviewer {
                     .to_string(),
             );
         }
+        if crate::audio_io::is_matroska_path(&video) {
+            // The writer copies ISO-BMFF sample tables; Matroska has none.
+            return Err(
+                "a Matroska file (.mkv / .webm) cannot be rewritten; extract its audio instead"
+                    .to_string(),
+            );
+        }
         if tab.loading || tab.ch_samples_arc.is_empty() {
             return Err("the sound is still loading".to_string());
         }
