@@ -5,16 +5,15 @@
 //! exists only so the editor can show which picture the sound belongs to, and
 //! so the list can show a thumbnail. Nothing here ever writes.
 //!
-//! Three backends sit behind one trait:
+//! The backends sit behind one trait:
 //!
 //! * **ProRes**, in pure Rust (`oxideav-prores`), everywhere. No stock OS
 //!   decoder reads it, so a ProRes track goes here first and never reaches
-//!   the other two.
+//!   the others.
 //! * **Media Foundation** on Windows, which decodes whatever the machine has a
 //!   codec for (H.264, HEVC, VP9, ...), in hardware where possible.
 //! * **OpenH264** everywhere, built from bundled C++ sources, which decodes
 //!   H.264 and nothing else.
-//!
 //! * **libdav1d** (AV1, `av1` feature) and **libvpx** (VP9, `vp9` feature),
 //!   system libraries behind one sample-driven decoder
 //!   ([`decoder_soft`](self::decoder_soft)).

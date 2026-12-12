@@ -8923,7 +8923,14 @@ impl crate::app::WavesPreviewer {
                     }
                     let fid = TextStyle::Monospace.resolve(ui.style());
                     let text_pos = egui::pos2(x + 6.0, rect.top() + 2.0);
-                    painter.text(text_pos, egui::Align2::LEFT_TOP, label, fid, Color32::from_rgb(180, 200, 220));
+                    // The label sits on the ruler's row, so a tick label
+                    // under it (0:00.0 at the start) would read through.
+                    // An opaque backing keeps the playhead's time legible.
+                    let galley = painter.layout_no_wrap(label, fid, Color32::from_rgb(180, 200, 220));
+                    let mut backing = egui::Rect::from_min_size(text_pos, galley.size()).expand(2.0);
+                    backing.min.x = x + 1.0;
+                    painter.rect_filled(backing, 2.0, ui.visuals().extreme_bg_color);
+                    painter.galley(text_pos, galley, Color32::from_rgb(180, 200, 220));
                 }
             }
 
