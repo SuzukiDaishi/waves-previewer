@@ -73,6 +73,16 @@
       "id": "MIT-IR-Library",
       "name": "MIT License (Conner's Impulse Response Library)",
       "text_file": "MIT-IR-Library.txt"
+    },
+    {
+      "id": "BSD-2-Clause-dav1d",
+      "name": "BSD 2-Clause License and AOMedia Patent License 1.0 (dav1d)",
+      "text_file": "BSD-2-Clause-dav1d.txt"
+    },
+    {
+      "id": "BSD-3-Clause-libvpx",
+      "name": "BSD 3-Clause License and WebM patent grant (libvpx)",
+      "text_file": "BSD-3-Clause-libvpx.txt"
     }
   ],
   "components": [
@@ -115,6 +125,34 @@
       "note": "NOT IN THE DEFAULT BUILD. Cisco pays the AVC/H.264 patent pool only for users of Cisco's own prebuilt binaries; compiling the bundled C++ sources, as this crate does, moves that obligation to whoever ships the result. So `video` was taken out of the default feature set. The only binary this project releases is the Windows installer, where open_video_decoder tries Media Foundation first anyway (H.264, HEVC, VP9, hardware accelerated), so nothing was lost. If you build with --features video and then redistribute that binary, the AVC obligation is yours.",
       "topic": "h264",
       "feature": "video"
+    },
+    {
+      "name": "dav1d (libdav1d)",
+      "version": "system library, 1.0 or newer",
+      "kind": "bundled-native",
+      "license_ids": [
+        "BSD-2-Clause-dav1d"
+      ],
+      "authors": "VideoLAN and dav1d authors",
+      "repository": "https://code.videolan.org/videolan/dav1d",
+      "flag": "notice",
+      "note": "NOT IN THE DEFAULT BUILD. AV1 picture preview behind the `av1` feature, linked from the build machine's libdav1d through the dav1d crate. AV1 is royalty-free under the Alliance for Open Media Patent License 1.0, whose text must accompany a binary distribution; it is in THIRD_PARTY_NOTICES.txt and Help > Licenses. A binary built with --features av1 links whatever libdav1d the build machine has, so ship that library's notices with it.",
+      "topic": "av1",
+      "feature": "av1"
+    },
+    {
+      "name": "libvpx",
+      "version": "system library, 1.8 or newer",
+      "kind": "bundled-native",
+      "license_ids": [
+        "BSD-3-Clause-libvpx"
+      ],
+      "authors": "The WebM Project authors",
+      "repository": "https://chromium.googlesource.com/webm/libvpx",
+      "flag": "notice",
+      "note": "NOT IN THE DEFAULT BUILD. VP9 picture preview behind the `vp9` feature, linked from the build machine's libvpx through NeoWaves's own FFI (src/video/decoder_vpx.rs, decode functions only). VP9 is royalty-free under Google's WebM patent grant, reproduced with the BSD-3-Clause text in THIRD_PARTY_NOTICES.txt and Help > Licenses. A binary built with --features vp9 links whatever libvpx the build machine has, so ship that library's notices with it.",
+      "topic": "vp9",
+      "feature": "vp9"
     },
     {
       "name": "SQLite",
@@ -339,6 +377,18 @@
       "flag": "notice",
       "note": "Embeds the Mozilla CA root store as data under CDLA-Permissive-2.0. Permissive and commercially usable; the attribution must be preserved.",
       "topic": "ca-roots"
+    },
+    "dav1d": {
+      "flag": "notice",
+      "note": "MIT wrapper around libdav1d, behind the `av1` feature; see the dav1d (libdav1d) entry under Bundled native code.",
+      "topic": "av1",
+      "feature": "av1"
+    },
+    "dav1d-sys": {
+      "flag": "notice",
+      "note": "MIT bindings to the system libdav1d, behind the `av1` feature.",
+      "topic": "av1",
+      "feature": "av1"
     }
   }
 }

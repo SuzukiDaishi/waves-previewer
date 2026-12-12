@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result};
-use matroska_demuxer::{Frame, MatroskaFile, TrackType};
+use matroska_demuxer::{MatroskaFile, TrackType};
 
 use super::annexb::ParameterSets;
 use super::container::{SampleEntry, SampleIndex, VideoCodec, VideoStreamInfo};
@@ -31,9 +31,6 @@ const NANOS_PER_SEC: u64 = 1_000_000_000;
 /// Frames a poster's index reads: a few seconds, enough to reach the first
 /// keyframe's picture, without reading a two-hour file end to end.
 pub const POSTER_INDEX_FRAMES: usize = 240;
-
-/// Blocks walked forward after a seek before giving up on a sample.
-const MAX_SEEK_WALK_FRAMES: usize = 20_000;
 
 /// Indexes kept, newest first (the panel, its filmstrip and a Multi Edits
 /// track each open their own decoder).
@@ -197,51 +194,325 @@ pub fn probe(path: &Path) -> Result<(VideoStreamInfo, MkvTrack)> {
 }
 
 /// Every block of the video track, in decode order (file order), with its
-/// timestamp and whether decoding can start there.
+/// timestamp, whether decoding can start there, and where its bytes are.
+///
+/// The blocks are found by a scan of our own ([`scan_blocks`]) rather than
+/// `matroska-demuxer`'s frame reader, for two reasons. A sample is then read
+/// back with one seek and one read, as a transport stream's is. And the
+/// crate's own seek cannot be trusted: with a cue that carries
+/// `CueRelativePosition` (ffmpeg writes one) it adds that position to the
+/// file's *first* cluster instead of the cue's, so it lands in the wrong
+/// place. The crate still reads the track headers ([`probe`]).
 pub struct MkvVideoIndex {
     pub index: SampleIndex,
-    /// Timestamp ticks of each sample, by 1-based decode-order id.
-    ticks: Vec<u64>,
+    /// File offset and length of each sample, by 1-based decode-order id.
+    ranges: Vec<(u64, u32)>,
 }
 
 impl MkvVideoIndex {
-    /// Read the file's blocks. `limit` stops after that many video frames.
+    /// Scan the file's blocks. `limit` stops after that many video frames.
     pub fn build(path: &Path, track: &MkvTrack, limit: Option<usize>) -> Result<Self> {
-        let mut file = open_file(path)?;
-        let params = track.avc_params();
-        let mut frame = Frame::default();
-        let mut entries = Vec::new();
-        let mut ticks = Vec::new();
-        while file
-            .next_frame(&mut frame)
-            .map_err(|e| anyhow::anyhow!("matroska: {e}"))?
-        {
-            if frame.track != track.number {
-                continue;
-            }
-            let is_sync = match (frame.is_keyframe, &params) {
-                (Some(key), _) => key,
-                (None, Some(params)) => params.sample_has_idr(&frame.data),
-                (None, None) => entries.is_empty(),
-            };
-            ticks.push(frame.timestamp);
+        let file =
+            File::open(path).with_context(|| format!("open matroska: {}", path.display()))?;
+        let file_len = file.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
+        let blocks = scan_blocks(BufReader::new(file), file_len, track.number, limit)?;
+        if blocks.is_empty() {
+            anyhow::bail!("the video track has no frames");
+        }
+        let mut entries = Vec::with_capacity(blocks.len());
+        let mut ranges = Vec::with_capacity(blocks.len());
+        for block in &blocks {
             entries.push(SampleEntry {
                 id: entries.len() as u32 + 1,
-                pts: i64::try_from(frame.timestamp).unwrap_or(i64::MAX),
-                is_sync,
+                pts: block.timestamp,
+                is_sync: block.keyframe,
             });
-            if limit.is_some_and(|limit| entries.len() >= limit) {
-                break;
-            }
-        }
-        if entries.is_empty() {
-            anyhow::bail!("the video track has no frames");
+            ranges.push((block.offset, block.len));
         }
         Ok(Self {
             index: SampleIndex::from_decode_order(entries, track.ticks_per_sec()),
-            ticks,
+            ranges,
         })
     }
+}
+
+// ---------------------------------------------------------------------------
+// Scanning blocks.
+
+const ID_SEGMENT: u32 = 0x1853_8067;
+const ID_CLUSTER: u32 = 0x1F43_B675;
+const ID_TIMESTAMP: u32 = 0xE7;
+const ID_SIMPLE_BLOCK: u32 = 0xA3;
+const ID_BLOCK_GROUP: u32 = 0xA0;
+const ID_BLOCK: u32 = 0xA1;
+const ID_REFERENCE_BLOCK: u32 = 0xFB;
+/// Level-1 elements: one of these ends a cluster of unknown size.
+const LEVEL1_IDS: [u32; 8] = [
+    ID_CLUSTER,
+    0x114D_9B74, // SeekHead
+    0x1549_A966, // Info
+    0x1654_AE6B, // Tracks
+    0x1C53_BB6B, // Cues
+    0x1941_A469, // Attachments
+    0x1043_A770, // Chapters
+    0x1254_C367, // Tags
+];
+
+/// One video block as the scan found it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BlockInfo {
+    /// File offset of the frame data, after the block header.
+    offset: u64,
+    len: u32,
+    /// Cluster timestamp plus the block's relative timestamp, in ticks.
+    timestamp: i64,
+    /// A SimpleBlock's keyframe flag; for a Block in a group, the absence
+    /// of a `ReferenceBlock`.
+    keyframe: bool,
+}
+
+/// A reader that knows its position, so skipping is a relative seek with no
+/// system call to ask where it is.
+struct Cursor<R> {
+    inner: R,
+    pos: u64,
+}
+
+impl<R: std::io::BufRead + std::io::Seek> Cursor<R> {
+    fn byte(&mut self) -> std::io::Result<u8> {
+        let mut b = [0u8; 1];
+        self.inner.read_exact(&mut b)?;
+        self.pos += 1;
+        Ok(b[0])
+    }
+
+    fn bytes(&mut self, out: &mut [u8]) -> std::io::Result<()> {
+        self.inner.read_exact(out)?;
+        self.pos += out.len() as u64;
+        Ok(())
+    }
+
+    fn skip(&mut self, n: u64) -> std::io::Result<()> {
+        let n_i64 = i64::try_from(n).map_err(|_| std::io::ErrorKind::InvalidData)?;
+        self.inner.seek_relative(n_i64)?;
+        self.pos += n;
+        Ok(())
+    }
+
+    fn seek_to(&mut self, at: u64) -> std::io::Result<()> {
+        if at >= self.pos {
+            self.skip(at - self.pos)
+        } else {
+            self.inner.seek(std::io::SeekFrom::Start(at))?;
+            self.pos = at;
+            Ok(())
+        }
+    }
+
+    /// An element ID, marker bits kept (IDs are written that way).
+    fn id(&mut self) -> std::io::Result<u32> {
+        let first = self.byte()?;
+        let len = first.leading_zeros() + 1;
+        if len > 4 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let mut id = u32::from(first);
+        for _ in 1..len {
+            id = (id << 8) | u32::from(self.byte()?);
+        }
+        Ok(id)
+    }
+
+    /// An element size; `None` is "unknown" (every value bit set).
+    fn size(&mut self) -> std::io::Result<Option<u64>> {
+        let first = self.byte()?;
+        let len = first.leading_zeros() + 1;
+        if len > 8 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let mut value = u64::from(first) & (0xFF >> len);
+        let mut all_ones = value == 0xFF >> len;
+        for _ in 1..len {
+            let b = self.byte()?;
+            all_ones &= b == 0xFF;
+            value = (value << 8) | u64::from(b);
+        }
+        Ok((!all_ones).then_some(value))
+    }
+}
+
+/// Every block of track `track_number`, in file order. A file cut short
+/// keeps the blocks before the cut.
+fn scan_blocks<R: std::io::BufRead + std::io::Seek>(
+    reader: R,
+    file_len: u64,
+    track_number: u64,
+    limit: Option<usize>,
+) -> Result<Vec<BlockInfo>> {
+    let mut cur = Cursor {
+        inner: reader,
+        pos: 0,
+    };
+    let mut blocks = Vec::new();
+    let truncated = |e: &std::io::Error| e.kind() == std::io::ErrorKind::UnexpectedEof;
+    // EBML header, then the segment.
+    let header = cur.id()?;
+    if header != 0x1A45_DFA3 {
+        anyhow::bail!("not a Matroska file");
+    }
+    let header_len = cur.size()?.context("EBML header of unknown size")?;
+    cur.skip(header_len)?;
+    if cur.id()? != ID_SEGMENT {
+        anyhow::bail!("no Matroska segment");
+    }
+    let segment_end = match cur.size()? {
+        Some(len) => cur.pos.saturating_add(len).min(file_len),
+        None => file_len,
+    };
+    // An ID already read (ending an unknown-size cluster), to handle next.
+    let mut pending: Option<u32> = None;
+    let mut cluster_ts: i64 = 0;
+    loop {
+        if cur.pos >= segment_end && pending.is_none() {
+            break;
+        }
+        let id = match pending.take() {
+            Some(id) => id,
+            None => match cur.id() {
+                Ok(id) => id,
+                Err(e) if truncated(&e) => break,
+                Err(e) => return Err(e.into()),
+            },
+        };
+        let size = match cur.size() {
+            Ok(size) => size,
+            Err(e) if truncated(&e) => break,
+            Err(e) => return Err(e.into()),
+        };
+        if id != ID_CLUSTER {
+            let Some(len) = size else {
+                anyhow::bail!("a top-level element of unknown size other than a cluster");
+            };
+            match cur.skip(len) {
+                Ok(()) => continue,
+                Err(e) if truncated(&e) => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let cluster_end = size.map_or(segment_end, |len| {
+            cur.pos.saturating_add(len).min(segment_end)
+        });
+        let step = scan_cluster(
+            &mut cur,
+            cluster_end,
+            size.is_none(),
+            track_number,
+            &mut cluster_ts,
+            &mut blocks,
+        );
+        match step {
+            Ok(next) => pending = next,
+            Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(truncated) => break,
+            Err(e) => return Err(e),
+        }
+        if limit.is_some_and(|limit| blocks.len() >= limit) {
+            blocks.truncate(limit.unwrap_or(usize::MAX));
+            break;
+        }
+    }
+    Ok(blocks)
+}
+
+/// The children of one cluster. For a cluster of unknown size, returns the
+/// level-1 ID that ended it.
+fn scan_cluster<R: std::io::BufRead + std::io::Seek>(
+    cur: &mut Cursor<R>,
+    end: u64,
+    unknown_size: bool,
+    track_number: u64,
+    cluster_ts: &mut i64,
+    blocks: &mut Vec<BlockInfo>,
+) -> Result<Option<u32>> {
+    while cur.pos < end {
+        let id = cur.id()?;
+        if unknown_size && LEVEL1_IDS.contains(&id) {
+            return Ok(Some(id));
+        }
+        let len = cur.size()?.context("a cluster child of unknown size")?;
+        let child_end = cur.pos.saturating_add(len);
+        match id {
+            ID_TIMESTAMP => {
+                let mut value: u64 = 0;
+                for _ in 0..len.min(8) {
+                    value = (value << 8) | u64::from(cur.byte()?);
+                }
+                *cluster_ts = i64::try_from(value).unwrap_or(i64::MAX);
+            }
+            ID_SIMPLE_BLOCK => {
+                if let Some(block) = read_block_header(cur, len, track_number, *cluster_ts)? {
+                    blocks.push(block);
+                }
+            }
+            ID_BLOCK_GROUP => {
+                let mut block = None;
+                let mut referenced = false;
+                while cur.pos < child_end {
+                    let id = cur.id()?;
+                    let len = cur.size()?.context("a block group child of unknown size")?;
+                    let next = cur.pos.saturating_add(len);
+                    match id {
+                        ID_BLOCK => block = read_block_header(cur, len, track_number, *cluster_ts)?,
+                        ID_REFERENCE_BLOCK => referenced = true,
+                        _ => {}
+                    }
+                    cur.seek_to(next)?;
+                }
+                if let Some(mut block) = block {
+                    // A Block's flags byte has no keyframe bit.
+                    block.keyframe = !referenced;
+                    blocks.push(block);
+                }
+            }
+            _ => {}
+        }
+        cur.seek_to(child_end)?;
+    }
+    Ok(None)
+}
+
+/// A block's header, when it belongs to `track_number`. Positions the
+/// cursor somewhere inside the block; the caller seeks past it.
+fn read_block_header<R: std::io::BufRead + std::io::Seek>(
+    cur: &mut Cursor<R>,
+    len: u64,
+    track_number: u64,
+    cluster_ts: i64,
+) -> Result<Option<BlockInfo>> {
+    let start = cur.pos;
+    let Some(track) = cur.size()? else {
+        return Ok(None);
+    };
+    if track != track_number {
+        return Ok(None);
+    }
+    let mut rest = [0u8; 3];
+    cur.bytes(&mut rest)?;
+    let relative = i64::from(i16::from_be_bytes([rest[0], rest[1]]));
+    let flags = rest[2];
+    if flags & 0x06 != 0 {
+        anyhow::bail!("laced video blocks are not supported");
+    }
+    let header_len = cur.pos - start;
+    let data_len = len
+        .checked_sub(header_len)
+        .and_then(|n| u32::try_from(n).ok())
+        .context("a block shorter than its header")?;
+    Ok(Some(BlockInfo {
+        offset: cur.pos,
+        len: data_len,
+        timestamp: cluster_ts.saturating_add(relative),
+        keyframe: flags & 0x80 != 0,
+    }))
 }
 
 struct CacheEntry {
@@ -293,24 +564,22 @@ pub fn index_for(path: &Path, track: &MkvTrack) -> Result<Arc<MkvVideoIndex>> {
     Ok(index)
 }
 
-/// Reads a video track's samples back by decode-order id.
+/// Reads a video track's samples back by decode-order id: one seek and one
+/// read each, in any order.
 pub struct MkvSampleReader {
-    file: MatroskaFile<BufReader<File>>,
-    track: u64,
+    file: File,
     index: Arc<MkvVideoIndex>,
-    /// The id the file is positioned to return next, if known.
-    next_id: Option<u32>,
-    frame: Frame,
+    buf: Vec<u8>,
 }
 
 impl MkvSampleReader {
-    pub fn open(path: &Path, track: &MkvTrack, index: Arc<MkvVideoIndex>) -> Result<Self> {
+    pub fn open(path: &Path, index: Arc<MkvVideoIndex>) -> Result<Self> {
+        let file =
+            File::open(path).with_context(|| format!("open matroska: {}", path.display()))?;
         Ok(Self {
-            file: open_file(path)?,
-            track: track.number,
+            file,
             index,
-            next_id: Some(1),
-            frame: Frame::default(),
+            buf: Vec::new(),
         })
     }
 
@@ -318,48 +587,28 @@ impl MkvSampleReader {
         &self.index.index
     }
 
-    /// The sample with this 1-based decode-order id. Reading ids in order
-    /// streams; anything else seeks to the sample's timestamp first.
+    /// The sample with this 1-based decode-order id; `None` past the end.
     pub fn read(&mut self, id: u32) -> Result<Option<&[u8]>> {
-        let Some(&want) = (id as usize)
+        use std::io::{Read, Seek, SeekFrom};
+        let Some(&(offset, len)) = (id as usize)
             .checked_sub(1)
-            .and_then(|i| self.index.ticks.get(i))
+            .and_then(|i| self.index.ranges.get(i))
         else {
             return Ok(None);
         };
-        let sequential = self.next_id == Some(id);
-        if !sequential {
-            self.file
-                .seek(want)
-                .map_err(|e| anyhow::anyhow!("matroska seek: {e}"))?;
-        }
-        for _ in 0..MAX_SEEK_WALK_FRAMES {
-            let more = self
-                .file
-                .next_frame(&mut self.frame)
-                .map_err(|e| anyhow::anyhow!("matroska: {e}"))?;
-            if !more {
-                self.next_id = None;
-                return Ok(None);
-            }
-            if self.frame.track != self.track {
-                continue;
-            }
-            // In order, the next video block is the one wanted. After a
-            // seek, the wanted one is found by its timestamp.
-            if sequential || self.frame.timestamp == want {
-                self.next_id = Some(id + 1);
-                return Ok(Some(&self.frame.data));
-            }
-        }
-        self.next_id = None;
-        Ok(None)
+        self.buf.resize(len as usize, 0);
+        self.file
+            .seek(SeekFrom::Start(offset))
+            .and_then(|_| self.file.read_exact(&mut self.buf))
+            .map_err(|e| anyhow::anyhow!("read matroska block {id}: {e}"))?;
+        Ok(Some(&self.buf))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matroska_demuxer::Frame;
 
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -401,7 +650,7 @@ mod tests {
         let index = Arc::new(MkvVideoIndex::build(&path, &track, None).expect("index"));
         assert_eq!(index.index.len(), 90);
         assert!(index.index.entry(0).expect("first").is_sync);
-        let mut reader = MkvSampleReader::open(&path, &track, Arc::clone(&index)).expect("open");
+        let mut reader = MkvSampleReader::open(&path, Arc::clone(&index)).expect("open");
         let in_order: Vec<Vec<u8>> = (1..=5)
             .map(|id| reader.read(id).expect("read").expect("sample").to_vec())
             .collect();
@@ -411,5 +660,56 @@ mod tests {
         assert!(reader.read(91).expect("read").is_none());
         let head = MkvVideoIndex::build(&path, &track, Some(10)).expect("head");
         assert_eq!(head.index.len(), 10);
+    }
+
+    #[test]
+    fn the_scan_finds_the_same_blocks_the_demuxer_reads() {
+        for name in [
+            "mkv_h264_flac_3s.mkv",
+            "webm_vp9_opus_3s.webm",
+            "mkv_av1_flac_3s.mkv",
+            "av1_hdr_pq_64x48.mkv",
+        ] {
+            let path = fixture(name);
+            let (_, track) = probe(&path).expect(name);
+            let index = Arc::new(MkvVideoIndex::build(&path, &track, None).expect(name));
+            let mut reader = MkvSampleReader::open(&path, Arc::clone(&index)).expect(name);
+            let mut demuxer = open_file(&path).expect(name);
+            let mut frame = Frame::default();
+            let mut id = 0u32;
+            while demuxer.next_frame(&mut frame).expect(name) {
+                if frame.track != track.number {
+                    continue;
+                }
+                id += 1;
+                let entry = index
+                    .index
+                    .position_of_id(id)
+                    .and_then(|p| index.index.entry(p));
+                let entry = entry.unwrap_or_else(|| panic!("{name}: block {id} missing"));
+                assert_eq!(entry.pts, frame.timestamp as i64, "{name}: block {id}");
+                if let Some(key) = frame.is_keyframe {
+                    assert_eq!(entry.is_sync, key, "{name}: block {id}");
+                }
+                let bytes = reader.read(id).expect(name).expect(name);
+                assert_eq!(bytes, frame.data.as_slice(), "{name}: block {id}");
+            }
+            assert_eq!(id as usize, index.index.len(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_cut_short_keeps_the_blocks_before_the_cut() {
+        let bytes = std::fs::read(fixture("mkv_h264_flac_3s.mkv")).expect("read");
+        let (_, track) = probe(&fixture("mkv_h264_flac_3s.mkv")).expect("probe");
+        let half = &bytes[..bytes.len() / 2];
+        let blocks = scan_blocks(
+            std::io::Cursor::new(half),
+            half.len() as u64,
+            track.number,
+            None,
+        )
+        .expect("scan");
+        assert!(blocks.len() > 20 && blocks.len() < 90, "{}", blocks.len());
     }
 }

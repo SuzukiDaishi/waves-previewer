@@ -72,6 +72,20 @@ The Matroska files come from the same script:
 - `mka_vorbis_2s.mka` is two seconds of a 440 Hz Vorbis tone with no picture:
   a read-only audio row.
 
+The AV1 and VP9 files, for the `av1` / `vp9` features (and Media Foundation
+on Windows), are the same three seconds of the sync movie at 160x90 with a
+keyframe every second:
+
+- `mkv_av1_flac_3s.mkv` (AV1 + FLAC), `mp4_av1_3s.mp4` (AV1 in an `av01`
+  sample entry, which the `mp4` crate drops -- the app reads `stsd` itself)
+  and `mp4_vp9_3s.mp4` (VP9 in `vp09`). Pictures must come out in order, a
+  seek must land on the picture showing the second asked for, and so must a
+  fresh decoder's first seek past a keyframe (the seek `matroska-demuxer`
+  gets wrong).
+- `av1_hdr_pq_64x48.mkv` is the PQ grey of `prores_hdr_pq_64x48.mov` as
+  10-bit AV1, with BT.2020 / PQ in the track's Colour element: with tone
+  mapping on it must show at about 90% of SDR white.
+
 Regenerate all of these files from the repository root with:
 
 ```powershell

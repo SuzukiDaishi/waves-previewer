@@ -12,6 +12,9 @@ fn main() {
         build_lame_shared(&target);
     }
 
+    #[cfg(feature = "vp9")]
+    link_libvpx();
+
     #[cfg(target_os = "windows")]
     {
         windows_exe_info::icon::icon_ico("icons/icon.ico");
@@ -212,4 +215,32 @@ fn rustflags_force_static_crt() -> bool {
         let t = f.trim().to_ascii_lowercase();
         t.contains("+crt-static") || t == "/mt" || t.starts_with("/mt")
     })
+}
+
+/// Link the system libvpx for the `vp9` feature: `VPX_LIB_DIR` if set (with
+/// `VPX_STATIC` for a static library), otherwise pkg-config.
+#[cfg(feature = "vp9")]
+fn link_libvpx() {
+    println!("cargo:rerun-if-env-changed=VPX_LIB_DIR");
+    println!("cargo:rerun-if-env-changed=VPX_STATIC");
+    if let Some(dir) = std::env::var_os("VPX_LIB_DIR") {
+        println!("cargo:rustc-link-search=native={}", std::path::Path::new(&dir).display());
+        let kind = if std::env::var_os("VPX_STATIC").is_some() {
+            "static="
+        } else {
+            ""
+        };
+        let name = if cfg!(target_os = "windows") { "libvpx" } else { "vpx" };
+        println!("cargo:rustc-link-lib={kind}{name}");
+        return;
+    }
+    if let Err(e) = pkg_config::Config::new()
+        .atleast_version("1.8.0")
+        .probe("vpx")
+    {
+        panic!(
+            "the `vp9` feature needs libvpx 1.8 or newer: install its development \
+             package (libvpx-dev) or set VPX_LIB_DIR. pkg-config said: {e}"
+        );
+    }
 }

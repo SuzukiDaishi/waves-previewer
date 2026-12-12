@@ -15,9 +15,15 @@
 //! * **OpenH264** everywhere, built from bundled C++ sources, which decodes
 //!   H.264 and nothing else.
 //!
-//! Everything but ProRes tries the last two in that order. Failing both is not
-//! an error the user needs to act on: the audio still plays and the panel says
-//! the picture is not available, which is the honest outcome for an AV1 file.
+//! * **libdav1d** (AV1, `av1` feature) and **libvpx** (VP9, `vp9` feature),
+//!   system libraries behind one sample-driven decoder
+//!   ([`decoder_soft`](self::decoder_soft)).
+//!
+//! Everything but ProRes tries Media Foundation first, then whichever of the
+//! others decodes the track's codec. Failing all of them is not an error the
+//! user needs to act on: the audio still plays and the panel says the picture
+//! is not available, which is the honest outcome for a codec this build has
+//! no decoder for.
 
 pub mod annexb;
 pub mod container;
@@ -38,6 +44,17 @@ mod ts_source;
 mod decoder_mf;
 
 mod decoder_prores;
+
+#[cfg(any(feature = "av1", feature = "vp9"))]
+mod decoder_soft;
+
+#[cfg(feature = "av1")]
+mod decoder_dav1d;
+
+#[cfg(feature = "vp9")]
+mod decoder_vpx;
+
+pub mod yuv;
 
 // The fixture synthesises its H.264 with OpenH264's *encoder* and its audio
 // with FDK, so it only exists when those are compiled in.
@@ -428,16 +445,49 @@ fn open_mkv_decoder(path: &Path, head_only: bool) -> Result<Box<dyn VideoDecoder
                 VideoOpenError::Failed("H.264 track has no avcC in CodecPrivate".to_string())
             })?;
             let reader =
-                container_mkv::MkvSampleReader::open(path, &track, index()?).map_err(failed)?;
+                container_mkv::MkvSampleReader::open(path, index()?).map_err(failed)?;
             let source = decoder_openh264::MkvH264Source::new(reader, params, info);
             decoder_openh264::OpenH264Decoder::open_source(Box::new(source))
                 .map(|decoder| Box::new(decoder) as Box<dyn VideoDecoder>)
                 .map_err(failed)
         }
         _ => {
+            #[cfg(any(feature = "av1", feature = "vp9"))]
+            if let Some(codec) = soft_codec(info.codec, track.codec_private.as_deref()) {
+                let codec = codec.map_err(failed)?;
+                let reader =
+                    container_mkv::MkvSampleReader::open(path, index()?).map_err(failed)?;
+                let source = decoder_soft::MkvSource::new(reader, info);
+                return Ok(Box::new(decoder_soft::SoftDecoder::new(
+                    Box::new(source),
+                    codec,
+                )));
+            }
             let _ = index;
             Err(VideoOpenError::UnsupportedCodec(info.codec_label))
         }
+    }
+}
+
+/// The library decoder for `codec` in this build, if there is one. `config`
+/// is the track's codec configuration record.
+#[cfg(any(feature = "av1", feature = "vp9"))]
+fn soft_codec(
+    codec: VideoCodec,
+    config: Option<&[u8]>,
+) -> Option<Result<Box<dyn decoder_soft::FrameCodec>>> {
+    let _ = config;
+    match codec {
+        #[cfg(feature = "av1")]
+        VideoCodec::Av1 => Some(
+            decoder_dav1d::Dav1dCodec::new(config)
+                .map(|c| Box::new(c) as Box<dyn decoder_soft::FrameCodec>),
+        ),
+        #[cfg(feature = "vp9")]
+        VideoCodec::Vp9 => Some(
+            decoder_vpx::VpxCodec::new().map(|c| Box::new(c) as Box<dyn decoder_soft::FrameCodec>),
+        ),
+        _ => None,
     }
 }
 
@@ -483,6 +533,18 @@ pub fn open_video_decoder(path: &Path) -> Result<Box<dyn VideoDecoder>, VideoOpe
             }
         }
     }
+
+    #[cfg(any(feature = "av1", feature = "vp9"))]
+    let container = match soft_codec(container.info.codec, container.codec_config.as_deref()) {
+        Some(codec) => {
+            let codec = codec.map_err(|err| VideoOpenError::Failed(format!("{err:#}")))?;
+            return Ok(Box::new(decoder_soft::SoftDecoder::new(
+                Box::new(container),
+                codec,
+            )));
+        }
+        None => container,
+    };
 
     #[cfg(feature = "video")]
     {
@@ -895,6 +957,97 @@ mod mpegts_tests {
                 "asked for {target}, got {}",
                 frame.pts_secs
             );
+        }
+    }
+}
+
+#[cfg(all(test, any(feature = "av1", feature = "vp9")))]
+mod soft_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("test_samples")
+            .join("video")
+            .join(name)
+    }
+
+    /// Whether the sync fixture's yellow "second N" box is lit in `image`.
+    fn second_box_lit(image: &egui::ColorImage, second: usize) -> bool {
+        let [w, h] = image.size;
+        let x = ((288 * second + 120) as f32 / 1920.0 * w as f32) as usize;
+        let y = (891.0 / 1080.0 * h as f32) as usize;
+        let p = image.pixels[y * w + x];
+        p.r() > 150 && p.g() > 150 && p.b() < 110
+    }
+
+    /// Every picture in order, then seeks back and forth landing on the
+    /// picture of the second asked for.
+    fn plays_and_seeks(name: &str, codec: VideoCodec) {
+        let mut decoder = open_video_decoder(&fixture(name)).expect(name);
+        assert_eq!(decoder.info().codec, codec, "{name}");
+        let cancel = AtomicBool::new(false);
+        decoder.seek(-1.0, usize::MAX).expect("seek");
+        let mut times = Vec::new();
+        while let Some(frame) = decoder.next_frame((160, 90), &cancel).expect(name) {
+            assert_eq!(frame.image.size, [160, 90], "{name}");
+            times.push(frame.pts_secs);
+        }
+        assert!(times.len() >= 88, "{name}: {} pictures", times.len());
+        assert!(times.windows(2).all(|w| w[1] > w[0]), "{name}: times must rise");
+        for second in [2usize, 0, 1] {
+            let at = second as f64 + 0.5;
+            decoder.seek(at, 2).expect("seek");
+            let frame = decoder
+                .next_frame((160, 90), &cancel)
+                .expect("decode")
+                .expect("frame");
+            assert!((frame.pts_secs - at).abs() < 0.04, "{name}: landed at {}", frame.pts_secs);
+            assert!(
+                second_box_lit(&frame.image, second),
+                "{name}: second {second}'s box is not lit"
+            );
+        }
+        // A fresh decoder jumping straight past a keyframe: the seek that
+        // matroska-demuxer's own cue lookup got wrong.
+        let mut cold = open_video_decoder(&fixture(name)).expect(name);
+        cold.seek(2.5, 2).expect("seek");
+        let frame = cold
+            .next_frame((160, 90), &cancel)
+            .expect("decode")
+            .expect("frame");
+        assert!((frame.pts_secs - 2.5).abs() < 0.04, "{name}: cold seek landed at {}", frame.pts_secs);
+        assert!(second_box_lit(&frame.image, 2), "{name}: cold seek shows the wrong second");
+    }
+
+    #[cfg(feature = "vp9")]
+    #[test]
+    fn vp9_plays_from_webm_and_mp4() {
+        plays_and_seeks("webm_vp9_opus_3s.webm", VideoCodec::Vp9);
+        plays_and_seeks("mp4_vp9_3s.mp4", VideoCodec::Vp9);
+    }
+
+    #[cfg(feature = "av1")]
+    #[test]
+    fn av1_plays_from_matroska_and_mp4() {
+        plays_and_seeks("mkv_av1_flac_3s.mkv", VideoCodec::Av1);
+        plays_and_seeks("mp4_av1_3s.mp4", VideoCodec::Av1);
+    }
+
+    #[cfg(feature = "av1")]
+    #[test]
+    fn a_ten_bit_pq_av1_picture_is_tone_mapped() {
+        hdr::set_tonemap_enabled(true);
+        let path = fixture("av1_hdr_pq_64x48.mkv");
+        let info = probe_video_stream(&path).expect("probe");
+        assert_eq!(info.hdr(), Some(HdrTransfer::Pq));
+        let frame = decode_poster_frame(&path, 64).expect("poster");
+        // PQ reference white lands at about 90% of SDR white (see hdr.rs),
+        // not the dull grey its code values read as.
+        let p = frame.image.pixels[frame.image.pixels.len() / 2];
+        for c in [p.r(), p.g(), p.b()] {
+            assert!((215..=240).contains(&c), "got {p:?}");
         }
     }
 }

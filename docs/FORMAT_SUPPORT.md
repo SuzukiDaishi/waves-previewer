@@ -33,6 +33,8 @@ NeoWaves が扱う音声フォーマットごとの、デコード / エンコ�
 | --- | --- | --- | --- |
 | `mp3_lame` (LAME) | ON | MP3 **書き出し** | なし。MP3 読み込みは symphonia |
 | `video` (OpenH264) | **OFF** | 非 Windows での映像プレビュー / サムネイル | なし。対応音声トラックは再生できる。Windows は Media Foundation が担当 |
+| `av1` (libdav1d) | **OFF** | 非 Windows での AV1 映像 | なし。ビルドにシステムの libdav1d が要る。Windows は Media Foundation（AV1 拡張が入っていれば）が担当 |
+| `vp9` (libvpx) | **OFF** | 非 Windows での VP9 映像 | なし。ビルドにシステムの libvpx (1.8 以上) が要る。Windows は Media Foundation が担当 |
 
 書き出せるかどうかの唯一の判定は `wave::export_format_is_available()`。
 UI の「Convert Format」はこれを見て、含まれていないフォーマットを
@@ -58,10 +60,10 @@ Media Foundation、`src/audio_mf.rs`）。借りられる環境では mp4 / m4a 
 | M4A (ALAC) | symphonia (`isomp4`/`alac`) | 非対応 | 読み込み専用 |
 | OGG (Vorbis) | symphonia (`ogg`/`vorbis`) | vorbis_rs quality-VBR | ステレオまで |
 | MP4 / MOV / M4V / 3GP / 3G2 (音声) | AAC は OS デコーダー / それ以外は symphonia | **非対応 (読み込み専用)** | ALAC / QuickTime PCM は symphonia。OS デコーダーの無い環境の AAC のみ `AAC UNSUPPORTED`＋無音タイムライン |
-| MP4 / MOV / M4V / 3GP / 3G2 (映像) | ProRes 422/4444: 全 OS で内蔵 (`oxideav-prores`) / Windows: Media Foundation / `video` feature: openh264 (H.264 のみ) | 非対応 | プレビュー専用 (Mini Meter・ポップアウトビューア・リストのサムネイル・Multi Edits の映像トラック) |
+| MP4 / MOV / M4V / 3GP / 3G2 (映像) | ProRes 422/4444: 全 OS で内蔵 (`oxideav-prores`) / Windows: Media Foundation / `video` feature: openh264 (H.264) / `av1` feature: libdav1d (AV1) / `vp9` feature: libvpx (VP9) | 非対応 | `mp4` crate が捨てる `av01` サンプルエントリは stsd を直接読んで判定する。プレビュー専用 (Mini Meter・ポップアウトビューア・リストのサムネイル・Multi Edits の映像トラック) |
 | MTS / M2TS (映像) | Windows: Media Foundation / `video` feature: openh264 (プログレッシブの H.264 のみ。Windows では Media Foundation が開けなかったときの代わり) | 非対応 | 音声 (AC-3 / LPCM) は全 OS で再生。openh264 の経路は開くときにファイル全体を一度読んで索引を作る (`video/ts_source.rs`、パスごとに 4 件までキャッシュ)。サムネイルは先頭 32 MB だけを読む。インターレース (AVCHD の 1080i) と HEVC は Windows 以外では `no preview`。解像度とピクセルアスペクトは SPS から読む |
 | MKV / WebM / MKA (音声) | symphonia (`mkv`): FLAC / Vorbis / MP3 / PCM | **非対応 (読み込み専用)** | Opus・AAC・AC-3・E-AC-3・DTS・TrueHD は `<codec> UNSUPPORTED` と表示して無音タイムラインで映像を再生する (`audio_io::probe_matroska_audio`)。Opus はデコーダーが libopus (C) しかないため入れていない |
-| MKV / WebM (映像) | Windows: Media Foundation / `video` feature: openh264 (H.264) | 非対応 | デマルチプレクサは `matroska-demuxer` (純 Rust、`video/container_mkv.rs`)。索引は開くときにファイル全体を一度読んで作る (パスごとに 4 件までキャッシュ)。サムネイルは先頭 240 枚分だけを読む。ContentEncoding (圧縮・暗号化) のあるトラックは `no preview` |
+| MKV / WebM (映像) | Windows: Media Foundation / `video` feature: openh264 (H.264) / `av1` feature: libdav1d (AV1) / `vp9` feature: libvpx (VP9) | 非対応 | トラックヘッダは `matroska-demuxer` (純 Rust)、ブロックの位置は自前の走査で読む (`video/container_mkv.rs`。crate のシークは `CueRelativePosition` 付きの Cue で別のクラスタに着地するため使わない)。索引は開くときにファイルのブロックヘッダを一度読んで作る (パスごとに 4 件までキャッシュ)。サムネイルは先頭 240 枚分だけを読む。ContentEncoding (圧縮・暗号化) のあるトラックは `no preview` |
 
 ### 1.1 WAV 読み込みの受理範囲
 

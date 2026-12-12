@@ -28,6 +28,13 @@ sudo apt-get install -y \
   libgl1-mesa-dev
 ```
 
+映像プレビューの opt-in feature を使うときは、そのライブラリも入れる。
+
+```bash
+# --features av1（AV1）/ --features vp9（VP9）
+sudo apt-get install -y libdav1d-dev libvpx-dev
+```
+
 ## Cargo feature 方針
 
 本リポジトリでは Linux 上で `winit` プラットフォーム未選択エラーを避けるため、`glow` / `wgpu` feature に `eframe/x11` と `eframe/wayland` を含めています。

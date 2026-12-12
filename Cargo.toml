@@ -65,6 +65,9 @@ vst3 = { version = "0.3.0", optional = true }
 # build that does not want the C++ compile can drop it; on Windows the Media
 # Foundation backend covers the same ground with more codecs.
 openh264 = { version = "0.9", optional = true }
+# AV1 picture preview (`av1` feature): libdav1d from the system, through the
+# MIT `dav1d` crate. Not default -- see `av1` under [features].
+dav1d = { version = "0.12", optional = true }
 # ProRes decoder for the same preview (SMPTE RDD 36, 422 and 4444 with alpha).
 # Media Foundation ships no ProRes decoder, so without this a ProRes .mov --
 # the usual export for graphics with transparency -- has no picture at all.
@@ -121,6 +124,16 @@ video = ["openh264"]
 # the release, not a default. Without it a `.thd` is not listed and the TrueHD
 # track of a `.m2ts` says `TrueHD UNSUPPORTED`, as before.
 truehd = ["dep:truehd"]
+# AV1 and VP9 picture preview through system libraries: libdav1d (BSD-2) for
+# AV1 via the `dav1d` crate, libvpx (BSD-3, with Google's VP9 patent grant)
+# for VP9 via NeoWaves's own FFI (src/video/decoder_vpx.rs), found by
+# pkg-config in build.rs. Both codecs are royalty-free; they stay out of the
+# default set because they need those libraries installed to build, and the
+# Windows installer already gets AV1 and VP9 from Media Foundation (when the
+# Store extensions are present). Build with `--features av1,vp9` for the
+# picture of .webm / .mkv / AV1 .mp4 on Linux and macOS.
+av1 = ["dep:dav1d"]
+vp9 = ["dep:pkg-config"]
 # No AAC codec is in the graph, and none is a feature away: Symphonia's AAC
 # decoder and the Fraunhofer FDK encoder are both absent. AAC decoding is
 # borrowed from the operating system instead (Media Foundation on Windows, via
@@ -186,6 +199,8 @@ opt-level = 3
 [build-dependencies]
 windows_exe_info = "0.5.2"
 cc = "1"
+# Finds libvpx for the `vp9` feature.
+pkg-config = { version = "0.3", optional = true }
 
 [target.'cfg(unix)'.build-dependencies]
 autotools = "0.2.6"

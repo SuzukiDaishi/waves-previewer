@@ -240,6 +240,9 @@ pub struct VideoContainer {
     pub info: VideoStreamInfo,
     pub params: ParameterSets,
     pub index: SampleIndex,
+    /// The body of the sample entry's `av1C` / `vpcC`, which an AV1 decoder
+    /// needs for the sequence header when the samples leave it out.
+    pub codec_config: Option<Vec<u8>>,
 }
 
 impl VideoContainer {
@@ -256,7 +259,7 @@ impl VideoContainer {
             .context("video track vanished")?;
         let mut info = stream_info_for(track);
         let params = avc_parameter_sets(track);
-        info.colour = track_colour(path, track_id, &params);
+        let codec_config = read_sample_entry(path, track_id, &params, &mut info);
         let index = build_sample_index(track)?;
 
         let mut container = Self {
@@ -265,6 +268,7 @@ impl VideoContainer {
             info,
             params,
             index,
+            codec_config,
         };
         if container.info.codec == VideoCodec::Unknown {
             if let Ok(Some(first)) = container.read_sample_at(0) {
@@ -288,7 +292,7 @@ impl VideoContainer {
             anyhow::bail!("video track has no samples");
         }
         let mut info = stream_info_for(track);
-        info.colour = track_colour(path, track_id, &avc_parameter_sets(track));
+        read_sample_entry(path, track_id, &avc_parameter_sets(track), &mut info);
         if info.codec == VideoCodec::Unknown {
             if let Ok(Some(first)) = reader.read_sample(track_id, 1) {
                 recognise_prores(&mut info, &first.bytes);
@@ -361,20 +365,60 @@ fn stream_info_for(track: &mp4::Mp4Track) -> VideoStreamInfo {
     }
 }
 
-/// The track's colour description: its `colr` box, else the VUI of an
-/// H.264 track's first SPS. The `mp4` crate drops `colr`, so the movie box is
-/// read again for it -- it was just read, so the bytes come from the cache.
-fn track_colour(
+/// What the sample entry says that the `mp4` crate drops: an AV1 track's
+/// codec (the crate discards `av01` entries whole), the colour description
+/// (its `colr` box, else a VP9 `vpcC`'s, else the VUI of an H.264 track's
+/// first SPS), and the codec configuration box, which is returned. The movie
+/// box is read again for it -- it was just read, so the bytes come from the
+/// cache.
+fn read_sample_entry(
     path: &Path,
     track_id: u32,
     params: &ParameterSets,
-) -> Option<super::hdr::ColourDescription> {
-    super::mux_mov::track_colour(path, track_id).or_else(|| {
-        params
-            .sps
-            .iter()
-            .find_map(|sps| super::h264_sps::parse_sps(sps))
-            .and_then(|sps| sps.colour)
+    info: &mut VideoStreamInfo,
+) -> Option<Vec<u8>> {
+    let entry = super::mux_mov::track_sample_entry(path, track_id);
+    if info.codec == VideoCodec::Unknown {
+        let codec = match entry.as_ref().map(|e| &e.fourcc) {
+            Some(b"av01") => VideoCodec::Av1,
+            Some(b"vp09") => VideoCodec::Vp9,
+            _ => VideoCodec::Unknown,
+        };
+        if codec != VideoCodec::Unknown {
+            info.codec = codec;
+            info.codec_label = codec.label().to_string();
+        }
+    }
+    let config = entry.as_ref().and_then(|e| e.config.clone());
+    info.colour = entry
+        .as_ref()
+        .and_then(|e| e.colour)
+        .or_else(|| {
+            (info.codec == VideoCodec::Vp9)
+                .then(|| config.as_deref().and_then(vpcc_colour))
+                .flatten()
+        })
+        .or_else(|| {
+            params
+                .sps
+                .iter()
+                .find_map(|sps| super::h264_sps::parse_sps(sps))
+                .and_then(|sps| sps.colour)
+        });
+    config
+}
+
+/// The colour fields of a version-1 `VPCodecConfigurationBox` body.
+fn vpcc_colour(body: &[u8]) -> Option<super::hdr::ColourDescription> {
+    if *body.first()? != 1 {
+        return None;
+    }
+    let fields = body.get(4..10)?;
+    Some(super::hdr::ColourDescription {
+        primaries: fields[3],
+        transfer: fields[4],
+        matrix: fields[5],
+        full_range: fields[2] & 1 != 0,
     })
 }
 

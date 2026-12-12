@@ -17,6 +17,7 @@ use anyhow::Result;
 
 use super::container::{VideoCodec, VideoContainer, VideoStreamInfo};
 use super::frame::{fit_within, rgba_to_color_image, VideoFrame};
+use super::yuv::YCbCrMatrix;
 use super::VideoDecoder;
 
 /// Checkerboard behind transparent pixels, as on-screen pixels per cell.
@@ -95,7 +96,11 @@ impl VideoDecoder for ProResDecoder {
 
         let (header, _) = oxideav_prores::frame::parse_frame(&bytes)
             .map_err(|e| anyhow::anyhow!("prores frame header: {e}"))?;
-        let matrix = YCbCrMatrix::for_stream(header.matrix_coefficients, header.height);
+        let matrix = YCbCrMatrix::for_stream(
+            header.matrix_coefficients,
+            u32::from(header.height),
+            false,
+        );
         let decoded = oxideav_prores::decoder::decode_packet(&bytes, None)
             .map_err(|e| anyhow::anyhow!("prores decode: {e}"))?;
         let planes: Vec<&[u8]> = decoded.planes.iter().map(|p| p.data.as_slice()).collect();
@@ -142,59 +147,6 @@ impl ProResDecoder {
         let (dst_w, _) = fit_within(disp_w, disp_h, box_px.0, box_px.1);
         let scale = disp_w.max(1) as f64 / dst_w.max(1) as f64;
         ((CHECKER_CELL_PX * scale).round() as usize).max(1)
-    }
-}
-
-/// Fixed-point (x65536) coefficients for video-range Y'CbCr to RGB.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct YCbCrMatrix {
-    y: i32,
-    cr_r: i32,
-    cb_g: i32,
-    cr_g: i32,
-    cb_b: i32,
-}
-
-impl YCbCrMatrix {
-    /// The matrix a stream declares (ITU-T H.273 `matrix_coefficients`, as
-    /// RDD 36 carries it), or the conventional one for its size when it
-    /// declares none -- which is common: graphics exports often leave the
-    /// colour description unspecified.
-    fn for_stream(matrix_coefficients: u8, height: u16) -> Self {
-        match matrix_coefficients {
-            1 => Self::from_weights(0.2126, 0.0722),
-            5 | 6 => Self::from_weights(0.299, 0.114),
-            9 => Self::from_weights(0.2627, 0.0593),
-            _ if height > 576 => Self::from_weights(0.2126, 0.0722),
-            _ => Self::from_weights(0.299, 0.114),
-        }
-    }
-
-    fn from_weights(kr: f64, kb: f64) -> Self {
-        let kg = 1.0 - kr - kb;
-        // Video range: luma spans 16..=235 and chroma 16..=240 in 8 bits.
-        let y_scale = 255.0 / 219.0;
-        let c_scale = 255.0 / 224.0;
-        let fixed = |v: f64| (v * 65536.0).round() as i32;
-        Self {
-            y: fixed(y_scale),
-            cr_r: fixed(2.0 * (1.0 - kr) * c_scale),
-            cb_g: fixed(2.0 * kb * (1.0 - kb) / kg * c_scale),
-            cr_g: fixed(2.0 * kr * (1.0 - kr) / kg * c_scale),
-            cb_b: fixed(2.0 * (1.0 - kb) * c_scale),
-        }
-    }
-
-    fn to_rgb(self, y: u8, cb: u8, cr: u8) -> [u8; 3] {
-        let y = self.y * (i32::from(y) - 16) + 32768;
-        let cb = i32::from(cb) - 128;
-        let cr = i32::from(cr) - 128;
-        let clamp = |v: i32| (v >> 16).clamp(0, 255) as u8;
-        [
-            clamp(y + self.cr_r * cr),
-            clamp(y - self.cb_g * cb - self.cr_g * cr),
-            clamp(y + self.cb_b * cb),
-        ]
     }
 }
 
@@ -279,23 +231,7 @@ mod tests {
     use super::*;
 
     fn bt709() -> YCbCrMatrix {
-        YCbCrMatrix::for_stream(1, 1080)
-    }
-
-    #[test]
-    fn video_range_black_and_white_reach_the_ends_of_rgb() {
-        assert_eq!(bt709().to_rgb(16, 128, 128), [0, 0, 0]);
-        assert_eq!(bt709().to_rgb(235, 128, 128), [255, 255, 255]);
-    }
-
-    #[test]
-    fn an_undeclared_matrix_follows_the_picture_size() {
-        assert_eq!(YCbCrMatrix::for_stream(2, 1080), bt709());
-        assert_eq!(
-            YCbCrMatrix::for_stream(2, 480),
-            YCbCrMatrix::for_stream(6, 480)
-        );
-        assert_ne!(YCbCrMatrix::for_stream(2, 480), bt709());
+        YCbCrMatrix::for_stream(1, 1080, false)
     }
 
     #[test]

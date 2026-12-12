@@ -259,6 +259,8 @@ pub fn feature_active(name: &str) -> Option<bool> {
         "plugin_native_vst3" => Some(cfg!(feature = "plugin_native_vst3")),
         "plugin_native_clap" => Some(cfg!(feature = "plugin_native_clap")),
         "truehd" => Some(cfg!(feature = "truehd")),
+        "av1" => Some(cfg!(feature = "av1")),
+        "vp9" => Some(cfg!(feature = "vp9")),
         _ => None,
     }
 }

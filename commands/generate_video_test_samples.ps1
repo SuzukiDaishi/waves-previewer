@@ -232,6 +232,31 @@ Invoke-MatroskaFixture "webm_vp9_opus_3s.webm" @(
     "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "50", "-deadline", "good", "-cpu-used", "8",
     "-c:a", "libopus", "-b:a", "32k"
 )
+# AV1 and VP9, a keyframe a second, for the `av1` / `vp9` features. SVT-AV1
+# is quick but refuses pictures under 64 lines, so the 10-bit HDR grey uses
+# libaom.
+Invoke-MatroskaFixture "mkv_av1_flac_3s.mkv" @(
+    "-i", $withAudio, "-f", "lavfi", "-i", $matroskaTone,
+    "-t", "3", "-map", "0:v", "-map", "1:a", "-vf", "scale=160:90",
+    "-c:v", "libsvtav1", "-preset", "12", "-crf", "50", "-g", "30", "-pix_fmt", "yuv420p",
+    "-c:a", "flac", "-ac", "2"
+)
+Invoke-MatroskaFixture "mp4_av1_3s.mp4" @(
+    "-i", $withAudio, "-t", "3", "-vf", "scale=160:90",
+    "-c:v", "libsvtav1", "-preset", "12", "-crf", "50", "-g", "30", "-pix_fmt", "yuv420p", "-an"
+)
+Invoke-MatroskaFixture "mp4_vp9_3s.mp4" @(
+    "-i", $withAudio, "-t", "3", "-vf", "scale=160:90",
+    "-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "50", "-deadline", "good", "-cpu-used", "8",
+    "-g", "30", "-an"
+)
+Invoke-MatroskaFixture "av1_hdr_pq_64x48.mkv" @(
+    "-f", "lavfi", "-i", "color=c=0x949494:s=64x48:r=24", "-frames:v", "4",
+    "-vf", "scale=out_color_matrix=bt2020:out_range=tv,format=yuv420p10le",
+    "-c:v", "libaom-av1", "-cpu-used", "8", "-crf", "30",
+    "-colorspace", "bt2020nc", "-color_primaries", "bt2020",
+    "-color_trc", "smpte2084", "-color_range", "tv"
+)
 Invoke-MatroskaFixture "mka_vorbis_2s.mka" @(
     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
     "-c:a", "libvorbis", "-ac", "2"

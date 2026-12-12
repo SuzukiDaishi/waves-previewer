@@ -483,10 +483,20 @@ fn read_moov<R: Read + Seek>(reader: &mut R) -> Result<Node> {
     bail!("no movie box (moov): not an MP4 or QuickTime file")
 }
 
-/// The `colr` box of a video track's first sample entry (`nclx`, or
-/// QuickTime's `nclc`), read from the movie box. `None` when there is none,
-/// or the file cannot be read.
-pub(super) fn track_colour(path: &Path, track_id: u32) -> Option<super::hdr::ColourDescription> {
+/// What a video track's first sample entry says that the `mp4` crate drops:
+/// its four-character code (`av01` and `apch` are discarded with the entry),
+/// its `colr` box, and its codec configuration box (`av1C`, `vpcC`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct SampleEntryInfo {
+    pub fourcc: [u8; 4],
+    pub colour: Option<super::hdr::ColourDescription>,
+    /// The body of `av1C` or `vpcC`, after its box header.
+    pub config: Option<Vec<u8>>,
+}
+
+/// Read the first sample entry of `track_id` from the movie box. `None` when
+/// the file cannot be read or the track has no entry.
+pub(super) fn track_sample_entry(path: &Path, track_id: u32) -> Option<SampleEntryInfo> {
     let mut file = std::fs::File::open(path).ok()?;
     let moov = read_moov(&mut file).ok()?;
     let trak = moov
@@ -498,7 +508,7 @@ pub(super) fn track_colour(path: &Path, track_id: u32) -> Option<super::hdr::Col
         .path(&[b"mdia", b"minf", b"stbl", b"stsd"])?
         .payload()
         .ok()?;
-    colr_in_stsd(stsd)
+    sample_entry_in_stsd(stsd)
 }
 
 /// A visual sample entry's header and fields, before its child boxes:
@@ -506,36 +516,46 @@ pub(super) fn track_colour(path: &Path, track_id: u32) -> Option<super::hdr::Col
 /// VisualSampleEntry fields.
 const VISUAL_SAMPLE_ENTRY_LEN: usize = 86;
 
-fn colr_in_stsd(stsd: &[u8]) -> Option<super::hdr::ColourDescription> {
+fn sample_entry_in_stsd(stsd: &[u8]) -> Option<SampleEntryInfo> {
     // Full box header and entry count, then the first entry.
     let entry_size = be32(stsd, 8).ok()? as usize;
     let entry = stsd.get(8..8 + entry_size)?;
+    let mut info = SampleEntryInfo {
+        fourcc: entry.get(4..8)?.try_into().ok()?,
+        ..Default::default()
+    };
     let mut at = VISUAL_SAMPLE_ENTRY_LEN;
     while at + 8 <= entry.len() {
         let size = be32(entry, at).ok()? as usize;
         if size < 8 || at + size > entry.len() {
-            return None;
+            break;
         }
-        if &entry[at + 4..at + 8] == b"colr" {
-            let body = &entry[at + 8..at + size];
-            let kind = body.get(..4)?;
-            if kind != b"nclx" && kind != b"nclc" {
-                return None;
-            }
-            let field = |i: usize| -> Option<u8> {
-                let v = u16::from_be_bytes(body.get(4 + 2 * i..6 + 2 * i)?.try_into().ok()?);
-                u8::try_from(v).ok()
-            };
-            return Some(super::hdr::ColourDescription {
-                primaries: field(0)?,
-                transfer: field(1)?,
-                matrix: field(2)?,
-                full_range: kind == b"nclx" && body.get(10).is_some_and(|b| b & 0x80 != 0),
-            });
+        let body = &entry[at + 8..at + size];
+        match &entry[at + 4..at + 8] {
+            b"colr" => info.colour = colr_body(body),
+            b"av1C" | b"vpcC" => info.config = Some(body.to_vec()),
+            _ => {}
         }
         at += size;
     }
-    None
+    Some(info)
+}
+
+fn colr_body(body: &[u8]) -> Option<super::hdr::ColourDescription> {
+    let kind = body.get(..4)?;
+    if kind != b"nclx" && kind != b"nclc" {
+        return None;
+    }
+    let field = |i: usize| -> Option<u8> {
+        let v = u16::from_be_bytes(body.get(4 + 2 * i..6 + 2 * i)?.try_into().ok()?);
+        u8::try_from(v).ok()
+    };
+    Some(super::hdr::ColourDescription {
+        primaries: field(0)?,
+        transfer: field(1)?,
+        matrix: field(2)?,
+        full_range: kind == b"nclx" && body.get(10).is_some_and(|b| b & 0x80 != 0),
+    })
 }
 
 // ---------------------------------------------------------------------------
